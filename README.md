@@ -1,0 +1,158 @@
+# Simple Project Manager
+
+A lightweight, self-hosted project manager for managing content schedules across teams and companies. Built with vanilla PHP and JavaScript — no frameworks, no build step, no database migrations.
+
+## Features
+
+### Views
+- **Board (Kanban)** — Drag-and-drop cards between status columns within each project type
+- **Table** — Sortable spreadsheet-style list with inline editing
+- **Calendar** — Monthly view with drag-and-drop scheduling and an unscheduled tray
+
+### Project Management
+- Create and track projects with titles, notes, publication dates, and status
+- Organize by company and project type (e.g. "Print Ad", "Digital Campaign", "Social Post")
+- Split projects into individual **Parts** with their own scheduled dates
+- Bulk-add parts and auto-generate date sequences
+- Customizable terminology — rename "Project", "Part", "Company", "Type", "Status", and view labels to match your workflow
+
+### Scheduling
+- Assign planned publication dates to projects and parts
+- Drag unscheduled items onto the calendar
+- Hide completed projects from view
+- Per-user setting for default days between parts
+
+### Collaboration
+- Built-in messaging between users
+- Unread message notifications
+- Activity log tracking all changes across the system
+
+### Administration
+- Browser-based install wizard — no command line needed
+- Manage users, companies, project types, statuses, and terminology from the Admin panel
+- Configure SMTP email settings for password resets and notifications
+- Assign company access per user — control who sees what
+
+### Customization
+- Dark mode with system preference detection
+- Custom keyboard shortcut for quick project creation
+- Configurable status pipelines per project type
+
+## Role System
+
+| Role | Access |
+|------|--------|
+| **Super Admin** | Full access to all companies, all users, all settings. Cannot be restricted. |
+| **Admin** | Manages assigned companies. Can create/edit users (Editor/Viewer only). |
+| **Editor** | Can create, edit, and update projects within assigned companies. |
+| **Viewer** | Read-only access to assigned companies. Cannot modify any data. |
+
+Company assignments are managed by Super Admins. Users only see projects belonging to companies they've been granted access to.
+
+## Server Requirements
+
+- **PHP** 7.4 or later
+- **MySQL** 5.7 or later (or MariaDB 10.2+)
+- **Apache** with `mod_rewrite` enabled
+- PHP extensions: `pdo`, `pdo_mysql`, `session`
+
+## Installation
+
+1. Upload all files to your web server (e.g. `public_html/simple-project-manager/`)
+2. Ensure the web server can write to the project root (for `.htaccess` and `config.php` generation)
+3. Navigate to `https://yourdomain.com/simple-project-manager/install.php` in your browser
+4. Follow the 6-step wizard:
+   - **Step 1** — Enter database credentials
+   - **Step 2** — Create database tables
+   - **Step 3** — Seed default data (statuses, types, terminology)
+   - **Step 4** — Configure SMTP email (optional, can be skipped)
+   - **Step 5** — Create your Super Admin account
+   - **Step 6** — Finalize installation
+5. Log in with your new admin credentials
+6. Delete `install.php` for security (optional but recommended)
+
+The install script generates `api/config.php` with your database credentials and configures `.htaccess` for URL routing.
+
+## How to Update
+
+### In-App Notifications (Super Admin)
+Super Admins receive automatic update notifications on login. The system checks the GitHub releases page and displays a system message in the Messages tab when a new version is available.
+
+### Watch for Releases
+To receive email notifications when new versions are released, **Watch** the repository on GitHub:
+1. Go to [https://github.com/KWWDCoding/simple-project-manager](https://github.com/KWWDCoding/simple-project-manager)
+2. Click **Watch** and select **Releases**
+
+### Manual Update Steps
+1. Back up your database and files
+2. Download the latest release from GitHub
+3. Upload the new files over your existing installation (your `api/config.php` and `api/mail_settings.php` will not be overwritten)
+4. Check the release notes for any database changes — run any new SQL if needed
+5. Log in and verify everything works
+
+### Disable Update Notifications
+If you prefer not to receive update notifications, go to **Admin > Updates** and check **Disable update notifications on login**.
+
+## Tech Stack
+
+- **Backend** — Vanilla PHP with PDO
+- **Frontend** — Vanilla JavaScript (ES6+), no frameworks
+- **Database** — MySQL / MariaDB
+- **Email** — PHPMailer (bundled)
+- **Drag & Drop** — SortableJS
+- **Server** — Apache with mod_rewrite
+
+## Project Structure
+
+```
+├── index.php              # Entry point — routes API requests, serves SPA
+├── install.php            # Browser-based install wizard
+├── VERSION                # Current version number
+├── api/                   # PHP API endpoints
+│   ├── config.php         # Database configuration (generated by installer)
+│   ├── version.php        # Defines APP_VERSION constant
+│   ├── auth.php           # Authentication
+│   ├── projects.php       # Project CRUD
+│   ├── users.php          # User management
+│   ├── companies.php      # Company management
+│   ├── statuses.php       # Status definitions
+│   ├── types.php          # Project type definitions
+│   ├── type_statuses.php  # Type-to-status pipeline mappings
+│   ├── update_check.php   # Checks GitHub for new releases
+│   ├── system_message.php # System message helper
+│   ├── messages.php       # User messaging
+│   ├── user_preferences.php # Per-user settings
+│   ├── mail_settings.php  # SMTP config (generated by installer/admin)
+│   └── ...
+└── public/                # Frontend assets (served directly)
+    ├── index.html         # SPA shell
+    ├── css/style.css      # Stylesheet
+    ├── js/
+    │   ├── app.js         # Main application
+    │   ├── api.js         # API client
+    │   ├── kanban.js      # Board view
+    │   ├── table.js       # Table view
+    │   └── calendar.js    # Calendar view
+    └── inc/PHPMailer/     # Email library (bundled)
+```
+
+## License
+
+This project is licensed under the GNU General Public License v3.0 — see the [LICENSE](LICENSE) file for details.
+
+## Questions And Help
+
+If you have any questions, suggestions or issues please use our [dedicated support forum](https://support.kwwdcoding.com/d/18-what-is-simple-project-manager-installation-usage). You can post bugs here on the repo's issue tracker but you might get a faster response via the forums.
+
+## Support Katy
+
+☕ Building these tools does take time so if you'd like to financially support me you can do so on Ko-Fi
+
+<a href='https://ko-fi.com/W7W61F06CS' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi4.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
+
+👍 Can't support me financially? That's fine, I know times are hard. But if you'd consider sharing this tool on your socials that would be fantastic!
+
+⭐ You can also star the project which will help increase visibility and show appreciation of my work!
+
+---
+*Developed with ❤️ by [KWWDCoding](https://www.kwwdcoding.com)*

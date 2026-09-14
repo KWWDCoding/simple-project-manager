@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title data-term="app_name">Simple Project Manager</title>
+<link rel="stylesheet" href="public/css/style.css">
+<link rel="icon" href="favicon.ico">
+<link rel="apple-touch-icon" sizes="180x180" href="public/img/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="public/img/favicon-32x32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="public/img/favicon-16x16.png">
+<link rel="manifest" href="site.webmanifest">
+<script>document.documentElement.setAttribute('data-theme', localStorage.getItem('theme') || 'light');</script>
+</head>
+<body>
+<div id="app">
+  <div id="login-screen" style="display:none">
+    <div class="login-box">
+      <h1 data-term="app_name">Simple Project Manager</h1>
+      <p class="login-subtitle">Sign in to manage your content schedule</p>
+
+      <div id="login-form-section">
+        <div class="form-group">
+          <label for="login-username">Username</label>
+          <input type="email" id="login-username" placeholder="Enter your email address" autocomplete="email">
+        </div>
+        <div class="form-group">
+          <label for="login-password">Password</label>
+          <input type="password" id="login-password" placeholder="Enter password" autocomplete="current-password">
+        </div>
+        <div id="login-error" class="form-error"></div>
+        <button id="login-btn" class="btn btn-primary">Sign In</button>
+        <p style="text-align:center;margin-top:12px;font-size:13px"><a href="#" id="forgot-password-link">Forgot password?</a></p>
+      </div>
+
+      <div id="reset-request-section" style="display:none">
+        <p class="form-section-desc">Enter your email address and we'll send you a reset link.</p>
+        <div class="form-group">
+          <label for="reset-email">Email</label>
+          <input type="email" id="reset-email" placeholder="Enter your email">
+        </div>
+        <div id="reset-request-error" class="form-error"></div>
+        <button id="reset-request-btn" class="btn btn-primary">Send Reset Link</button>
+        <button id="back-to-login-link" class="btn btn-accent" style="display:block;margin-left:auto">Back to login</button>
+      </div>
+
+      <div id="reset-password-section" style="display:none">
+        <p class="form-section-desc" id="reset-password-desc">Enter your new password.</p>
+        <div class="form-group">
+          <label for="reset-password-new">New Password</label>
+          <input type="password" id="reset-password-new" placeholder="New password" autocomplete="new-password">
+        </div>
+        <div class="form-group">
+          <label for="reset-password-confirm">Confirm New Password</label>
+          <input type="password" id="reset-password-confirm" placeholder="Confirm new password" autocomplete="new-password">
+        </div>
+        <div id="reset-password-error" class="form-error"></div>
+        <button id="reset-password-btn" class="btn btn-primary">Reset Password</button>
+      </div>
+
+      <div id="reset-success-section" style="display:none">
+        <p style="text-align:center;color:var(--primary);font-weight:600;margin-bottom:12px">Password updated successfully!</p>
+        <button id="back-to-login-after-reset" class="btn btn-primary" style="display:block;margin:0 auto">Sign in with your new password</button>
+      </div>
+
+      <div id="setup-account-section" style="display:none">
+        <p class="form-section-desc" id="setup-account-desc">Complete your account setup.</p>
+        <div class="form-group">
+          <label for="setup-display-name">Display Name</label>
+          <input type="text" id="setup-display-name" placeholder="Your name" autocomplete="name">
+        </div>
+        <div class="form-group">
+          <label for="setup-password">Password</label>
+          <input type="password" id="setup-password" placeholder="Password" autocomplete="new-password">
+        </div>
+        <div class="form-group">
+          <label for="setup-confirm">Confirm Password</label>
+          <input type="password" id="setup-confirm" placeholder="Confirm password" autocomplete="new-password">
+        </div>
+        <div id="setup-error" class="form-error"></div>
+        <button id="setup-btn" class="btn btn-primary">Complete Setup</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="main-app" style="display:none">
+    <header>
+      <div class="header-left">
+        <h1 class="logo" data-term="app_name">Simple Project Manager</h1>
+        <button id="add-project-btn" class="btn btn-primary btn-sm" data-term-template="+ {project_singular}">+ New Project</button>
+      </div>
+      <nav class="view-nav" id="view-nav">
+        <button class="view-btn active" data-view="kanban" data-term="view_board">Board</button>
+        <button class="view-btn" data-view="table" data-term="view_table">Table</button>
+        <button class="view-btn" data-view="calendar" data-term="view_calendar">Calendar</button>
+        <button class="view-btn" data-view="sponsors" data-term="view_sponsors">Sponsors</button>
+      </nav>
+      <div class="header-right">
+        <span id="role-badge" class="role-badge"></span>
+        <span id="user-display" class="user-name"></span>
+        <button id="messages-btn" class="btn btn-ghost btn-sm messages-btn" title="Messages" style="display:none">✉<span id="unread-badge" class="unread-badge" style="display:none">0</span></button>
+        <button id="profile-btn" class="btn btn-ghost btn-sm">Profile</button>
+        <button id="admin-btn" class="btn btn-ghost btn-sm" title="Admin" style="display:none">⚙</button>
+        <button id="dark-toggle" class="btn btn-ghost btn-sm" title="Toggle dark mode">&#9788;</button>
+        <button id="logout-btn" class="btn btn-ghost btn-sm">Sign Out</button>
+      </div>
+    </header>
+
+    <div class="filters-bar" id="filters-bar">
+      <div class="filter-group">
+        <select id="filter-company">
+          <option value="">All Companies</option>
+        </select>
+        <select id="filter-type">
+          <option value="">All Types</option>
+        </select>
+        <select id="filter-status">
+          <option value="">All Statuses</option>
+        </select>
+        <label class="filter-toggle">
+          <input type="checkbox" id="filter-hide-completed">
+          <span data-term="hide_completed">Hide Completed</span>
+        </label>
+      </div>
+      <div class="filter-search search-wrapper">
+        <input type="text" id="filter-search" placeholder="Search projects...">
+        <button id="search-clear" class="search-clear" style="display:none">&times;</button>
+      </div>
+    </div>
+
+    <div class="main-content">
+      <div id="kanban-view" class="view active"></div>
+      <div id="table-view" class="view"></div>
+      <div id="calendar-view" class="view"></div>
+      <div id="sponsors-view" class="view"></div>
+    </div>
+
+    <div id="loading-overlay" class="loading-overlay" style="display:none">
+      <div class="spinner"></div>
+    </div>
+  </div>
+  <footer class="app-footer">
+    <p>&copy; <span id="footer-year"></span> Simple Project Manager | Made with &#10084; by <a href="https://www.kwwdcoding.com" target="_blank" rel="noopener">Katy</a> | <a href="https://support.kwwdcoding.com/t/simple-project-manager" target="_blank" rel="noopener">Get Help</a> | <a href="https://ko-fi.com/kwwdcoding" target="_blank" rel="noopener">Support Katy</a></p>
+  </footer>
+</div>
+
+<!-- Project Modal -->
+<div id="project-modal" class="modal-overlay" style="display:none">
+  <div class="modal">
+    <div class="modal-header">
+      <h2 id="modal-title">New Project</h2>
+      <button class="modal-close" id="modal-close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="project-id">
+      <div class="form-group">
+        <label for="project-title">Title *</label>
+        <input type="text" id="project-title" required>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="project-company" data-term="company_singular">Company</label>
+          <select id="project-company"></select>
+        </div>
+        <div class="form-group">
+          <label for="project-type" data-term="type_singular">Type *</label>
+          <select id="project-type" required></select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="project-status" data-term="status_singular">Status</label>
+          <select id="project-status"></select>
+        </div>
+        <div class="form-group" id="project-date-group">
+          <label for="project-date" data-term="part_date_label">Planned Publication Date</label>
+          <input type="date" id="project-date">
+        </div>
+      </div>
+      <div class="form-group">
+        <div class="sponsor-picker" id="sponsor-picker">
+          <div class="sponsor-type-toggle" role="tablist" aria-label="Sponsor type">
+            <button type="button" class="sp-type-tab active" data-sp-type="0" data-term="sponsor_singular">Sponsor</button>
+            <button type="button" class="sp-type-tab" data-sp-type="1" data-term="contributor_singular">Contributor</button>
+          </div>
+          <div class="sponsor-combobox">
+            <input type="text" id="sponsor-search-input" placeholder="Search company, contact or email..." autocomplete="off" role="combobox" aria-expanded="false" aria-controls="sponsor-combo-list">
+            <input type="hidden" id="project-sponsor">
+            <span class="sponsor-combo-arrow" aria-hidden="true">&#9662;</span>
+            <div class="sponsor-combo-list" id="sponsor-combo-list" role="listbox"></div>
+          </div>
+          <div class="sponsor-picker-hint">Saving this project will record it in the selected Sponsor's Order History or Contributor's Articles Tracking.</div>
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="project-notes">Notes</label>
+        <textarea id="project-notes" rows="3"></textarea>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button id="modal-cancel" class="btn btn-ghost">Cancel</button>
+      <button id="modal-delete" class="btn btn-danger" style="display:none">Delete</button>
+      <button id="modal-save" class="btn btn-primary">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- Admin Modal -->
+<div id="admin-modal" class="modal-overlay" style="display:none">
+  <div class="modal modal-lg">
+    <div class="modal-header">
+      <h2>Admin</h2>
+      <button class="modal-close" id="admin-modal-close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="companies" data-term="company_plural">Companies</button>
+        <button class="tab-btn" data-tab="types" data-term-template="{project_plural} {type_plural}">Project Types</button>
+        <button class="tab-btn" data-tab="users">Users</button>
+        <button class="tab-btn" data-tab="statuses" data-term="status_plural">Statuses</button>
+        <button class="tab-btn" data-tab="terminology">Terminology</button>
+        <button class="tab-btn" data-tab="email">Email Settings</button>
+        <button class="tab-btn" data-tab="activity">Activity</button>
+        <button class="tab-btn" data-tab="updates">Updates</button>
+        <button class="tab-btn" data-tab="backup">Backup</button>
+      </div>
+      <div id="tab-companies" class="tab-content active"></div>
+      <div id="tab-types" class="tab-content"></div>
+      <div id="tab-users" class="tab-content"></div>
+      <div id="tab-statuses" class="tab-content"></div>
+      <div id="tab-terminology" class="tab-content"></div>
+      <div id="tab-email" class="tab-content"></div>
+      <div id="tab-activity" class="tab-content"></div>
+      <div id="tab-updates" class="tab-content"></div>
+      <div id="tab-backup" class="tab-content"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Confirm Dialog -->
+<div id="confirm-dialog" class="modal-overlay" style="display:none">
+  <div class="modal" style="width:420px">
+    <div class="modal-header">
+      <h2 id="confirm-title">Confirm</h2>
+      <button class="modal-close" id="confirm-close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <p id="confirm-message"></p>
+      <div id="confirm-choices" style="display:none;margin-top:12px"></div>
+    </div>
+    <div class="modal-footer">
+      <button id="confirm-cancel-btn" class="btn btn-ghost">Cancel</button>
+      <button id="confirm-ok-btn" class="btn btn-primary">OK</button>
+    </div>
+  </div>
+</div>
+
+<!-- Parts Modal -->
+<div id="parts-modal" class="modal-overlay" style="display:none">
+  <div class="modal">
+    <div class="modal-header">
+      <h2 id="parts-modal-title" data-term="part_plural">Parts</h2>
+      <button class="modal-close" id="parts-modal-close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="parts-bulk-add collapsed">
+        <div class="bulk-add-header">
+          <span class="bulk-add-toggle">▶</span>
+          <label class="bulk-add-title" data-term-template="Bulk Add {part_plural}">Bulk Add Parts</label>
+        </div>
+        <div class="bulk-add-row">
+          <span class="bulk-add-field">
+            <label for="bulk-part-count" data-term-template="Number of {part_plural}">Number of Parts</label>
+            <input type="number" id="bulk-part-count" min="1" max="52" value="5">
+          </span>
+          <span class="bulk-add-field">
+            <label for="bulk-part-start">Start at</label>
+            <input type="number" id="bulk-part-start" min="1" value="1">
+          </span>
+          <button id="bulk-part-generate" class="btn btn-primary btn-sm">Generate</button>
+        </div>
+      </div>
+      <div id="parts-list"></div>
+    </div>
+    <div class="modal-footer">
+      <button id="parts-add-btn" class="btn btn-primary btn-sm" data-term-template="+ Add {part_singular}">+ Add Part</button>
+      <button id="parts-generate-dates-btn" class="btn btn-accent btn-sm">Generate Dates</button>
+      <div style="flex:1"></div>
+      <button id="parts-save-btn" class="btn btn-primary">Save</button>
+      <button id="parts-close-btn" class="btn btn-ghost">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Sponsor Modal -->
+<div id="sponsor-modal" class="modal-overlay" style="display:none">
+  <div class="modal">
+    <div class="modal-header">
+      <h2 id="sponsor-modal-title">Add Sponsor</h2>
+      <button class="modal-close" id="sponsor-modal-close">&times;</button>
+    </div>
+    <div class="modal-body" id="sponsor-form-body"></div>
+    <div class="modal-footer">
+      <button id="sponsor-modal-cancel" class="btn btn-ghost">Cancel</button>
+      <button id="sponsor-modal-save" class="btn btn-primary">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- Profile Modal -->
+<div id="profile-modal" class="modal-overlay" style="display:none">
+  <div class="modal modal-lg">
+    <div class="modal-header">
+      <h2>My Profile</h2>
+      <button class="modal-close" id="profile-modal-close">&times;</button>
+    </div>
+    <form id="profile-form">
+      <div class="modal-body">
+        <div class="form-section">
+          <h3 class="form-section-title">Login & Profile</h3>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="profile-email">Username (Email)</label>
+              <input type="email" id="profile-email" required>
+            </div>
+            <div class="form-group">
+              <label for="profile-display">Display Name</label>
+              <input type="text" id="profile-display">
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="profile-shortcut">
+              New Project Shortcut
+              <span class="tooltip help-tooltip">
+                <span class="help-icon">?</span>
+                <span class="tooltiptext">Some browser shortcuts (Ctrl+N, Ctrl+T etc.) cannot be overridden. Use Alt-based or Ctrl+Shift-based combos instead.</span>
+              </span>
+            </label>
+            <div class="shortcut-picker">
+              <input type="text" id="profile-shortcut" class="shortcut-input" readonly placeholder="Click to set shortcut..." value="">
+              <button type="button" id="profile-shortcut-clear" class="btn btn-sm btn-ghost">Clear</button>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="profile-days-between">Days between parts</label>
+            <input type="number" id="profile-days-between" min="1" max="365" value="7">
+          </div>
+        </div>
+        <div class="form-section collapsible-section">
+          <div class="collapsible-header" id="profile-password-toggle">
+            <span class="collapsible-toggle">▶</span>
+            <h3 class="form-section-title" style="margin:0">Change Password</h3>
+          </div>
+          <div class="collapsible-body" id="profile-password-body" style="display:none">
+            <p class="form-section-desc">Leave new password blank to keep current</p>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="profile-new-password">New Password</label>
+                <input type="password" id="profile-new-password" autocomplete="new-password">
+              </div>
+              <div class="form-group">
+                <label for="profile-confirm-password">Confirm New Password</label>
+                <input type="password" id="profile-confirm-password" autocomplete="new-password">
+              </div>
+            </div>
+            <div class="form-group" style="margin-top:8px">
+              <label for="profile-current-password" style="color:var(--danger)">Current Password <span style="color:var(--text-secondary);font-weight:400">(required to change password)</span></label>
+              <input type="password" id="profile-current-password" autocomplete="current-password">
+            </div>
+          </div>
+        </div>
+      </div>
+    </form>
+    <div class="modal-footer">
+      <button id="profile-cancel" class="btn btn-ghost">Cancel</button>
+      <button type="submit" form="profile-form" class="btn btn-primary">Save Changes</button>
+    </div>
+  </div>
+</div>
+
+<!-- Messages Modal -->
+<div id="messages-modal" class="modal-overlay" style="display:none">
+  <div class="modal modal-lg">
+    <div class="modal-header">
+      <h2>Messages</h2>
+      <button class="modal-close" id="messages-modal-close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="tabs">
+        <button class="tab-btn active" data-msg-tab="inbox">Inbox</button>
+        <button class="tab-btn" data-msg-tab="sent">Sent</button>
+        <button class="tab-btn" data-msg-tab="compose">New Message</button>
+      </div>
+      <div id="msg-tab-inbox" class="msg-tab-content active"></div>
+      <div id="msg-tab-sent" class="msg-tab-content"></div>
+      <div id="msg-tab-compose" class="msg-tab-content"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const DEFAULT_TERMS = {
+  app_name: 'Simple Project Manager',
+  project_singular: 'Project', project_plural: 'Projects',
+  part_singular: 'Part', part_plural: 'Parts',
+  company_singular: 'Company', company_plural: 'Companies',
+  type_singular: 'Type', type_plural: 'Types',
+  status_singular: 'Status', status_plural: 'Statuses',
+  stage_singular: 'Stage', stage_plural: 'Stages',
+  view_board: 'Board', view_table: 'Table', view_calendar: 'Calendar',
+  view_sponsors: 'Sponsors',
+  sponsor_singular: 'Sponsor', sponsor_plural: 'Sponsors',
+  contributor_singular: 'Contributor', contributor_plural: 'Contributors',
+  part_date_label: 'Scheduled Live Date',
+  hide_completed: 'Hide Completed',
+  project_complete: 'Project Complete',
+};
+let TERMS = { ...DEFAULT_TERMS };
+function t(key) { return TERMS[key] || DEFAULT_TERMS[key] || key; }
+function applyTerms() {
+  document.querySelectorAll('[data-term]').forEach(el => {
+    if (el.tagName === 'TITLE') { el.textContent = t(el.dataset.term); return; }
+    el.textContent = t(el.dataset.term);
+  });
+  document.querySelectorAll('[data-term-template]').forEach(el => {
+    el.textContent = el.dataset.termTemplate.replace(/\{(\w+)\}/g, (_, k) => t(k));
+  });
+  document.querySelectorAll('[data-term-placeholder]').forEach(el => {
+    el.placeholder = t(el.dataset.termPlaceholder);
+  });
+}
+</script>
+<script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.0/Sortable.min.js"></script>
+<script src="public/js/api.js"></script>
+<script src="public/js/kanban.js"></script>
+<script src="public/js/table.js"></script>
+<script src="public/js/calendar.js"></script>
+<script src="public/js/sponsors.js"></script>
+<script src="public/js/app.js"></script>
+</body>
+</html>
