@@ -18,8 +18,8 @@ switch ($method) {
         $slug = $data['slug'] ?? strtolower(preg_replace('/[^a-z0-9]+/', '-', trim($data['name'])));
         $stmt = $db->query("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM statuses");
         $nextOrder = (int)$stmt->fetchColumn();
-        $stmt = $db->prepare("INSERT INTO statuses (name, slug, sort_order, is_active) VALUES (?, ?, ?, ?)");
-        $stmt->execute([$data['name'], $slug, $nextOrder, 1]);
+        $stmt = $db->prepare("INSERT INTO statuses (name, slug, sort_order, color, is_active) VALUES (?, ?, ?, ?, ?)");
+        $stmt->execute([$data['name'], $slug, $nextOrder, $data['color'] ?? null, 1]);
         $stmt = $db->prepare("SELECT * FROM statuses WHERE id = ?");
         $stmt->execute([$db->lastInsertId()]);
         respond($stmt->fetch());
@@ -34,7 +34,7 @@ switch ($method) {
             // Update single status (name or is_active)
             $fields = [];
             $params = [];
-            foreach (['name', 'slug', 'is_active'] as $f) {
+            foreach (['name', 'slug', 'color', 'is_active'] as $f) {
                 if (array_key_exists($f, $data)) {
                     $fields[] = "$f = ?";
                     $params[] = $data[$f];

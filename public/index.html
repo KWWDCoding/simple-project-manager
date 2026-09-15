@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title data-term="app_name">Simple Project Manager</title>
-<link rel="stylesheet" href="public/css/style.css">
+<link rel="stylesheet" href="public/css/style.css?v=1.3.0">
 <link rel="icon" href="favicon.ico">
 <link rel="apple-touch-icon" sizes="180x180" href="public/img/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="32x32" href="public/img/favicon-32x32.png">
@@ -29,6 +29,10 @@
           <input type="password" id="login-password" placeholder="Enter password" autocomplete="current-password">
         </div>
         <div id="login-error" class="form-error"></div>
+        <label class="remember-me">
+          <input type="checkbox" id="login-remember">
+          <span>Keep me logged in for 30 days</span>
+        </label>
         <button id="login-btn" class="btn btn-primary">Sign In</button>
         <p style="text-align:center;margin-top:12px;font-size:13px"><a href="#" id="forgot-password-link">Forgot password?</a></p>
       </div>
@@ -94,6 +98,10 @@
         <button class="view-btn" data-view="table" data-term="view_table">Table</button>
         <button class="view-btn" data-view="calendar" data-term="view_calendar">Calendar</button>
         <button class="view-btn" data-view="sponsors" data-term="view_sponsors">Sponsors</button>
+        <span class="view-btn-wrap">
+          <button class="view-btn" data-view="archive" data-term="view_archive">Archive</button>
+          <span class="nav-count" id="archive-count" style="display:none">0</span>
+        </span>
       </nav>
       <div class="header-right">
         <span id="role-badge" class="role-badge"></span>
@@ -133,6 +141,43 @@
       <div id="table-view" class="view"></div>
       <div id="calendar-view" class="view"></div>
       <div id="sponsors-view" class="view"></div>
+      <div id="archive-view" class="view"></div>
+      <div id="admin-view" class="view">
+        <div class="admin-page-header">
+          <h2>Admin</h2>
+          <button class="btn btn-ghost btn-sm" id="admin-back-btn">&larr; Back</button>
+        </div>
+        <div class="admin-page-tabs">
+          <div class="tabs">
+            <button class="tab-btn active" data-tab="companies" data-term="company_plural">Companies</button>
+            <button class="tab-btn" data-tab="types" data-term-template="{project_plural} {type_plural}">Project Types</button>
+            <button class="tab-btn" data-tab="users">Users</button>
+            <button class="tab-btn" data-tab="statuses" data-term="status_plural">Statuses</button>
+            <button class="tab-btn" data-tab="sponsor-statuses">Sponsor Statuses</button>
+            <button class="tab-btn" data-tab="track-kinds" data-term="track_kind_plural">Track Kinds</button>
+            <button class="tab-btn" data-tab="catalogs" data-term="catalog_plural">Catalogs</button>
+            <button class="tab-btn" data-tab="entity-types" data-term="entity_type_plural">Entity Types</button>
+            <button class="tab-btn" data-tab="terminology">Terminology</button>
+            <button class="tab-btn" data-tab="email">Email Settings</button>
+            <button class="tab-btn" data-tab="activity">Activity</button>
+            <button class="tab-btn" data-tab="updates">Updates</button>
+            <button class="tab-btn" data-tab="backup">Backup</button>
+          </div>
+          <div id="tab-companies" class="tab-content active"></div>
+          <div id="tab-types" class="tab-content"></div>
+          <div id="tab-users" class="tab-content"></div>
+          <div id="tab-statuses" class="tab-content"></div>
+          <div id="tab-sponsor-statuses" class="tab-content"></div>
+          <div id="tab-track-kinds" class="tab-content"></div>
+          <div id="tab-catalogs" class="tab-content"></div>
+          <div id="tab-entity-types" class="tab-content"></div>
+          <div id="tab-terminology" class="tab-content"></div>
+          <div id="tab-email" class="tab-content"></div>
+          <div id="tab-activity" class="tab-content"></div>
+          <div id="tab-updates" class="tab-content"></div>
+          <div id="tab-backup" class="tab-content"></div>
+        </div>
+      </div>
     </div>
 
     <div id="loading-overlay" class="loading-overlay" style="display:none">
@@ -179,17 +224,14 @@
       </div>
       <div class="form-group">
         <div class="sponsor-picker" id="sponsor-picker">
-          <div class="sponsor-type-toggle" role="tablist" aria-label="Sponsor type">
-            <button type="button" class="sp-type-tab active" data-sp-type="0" data-term="sponsor_singular">Sponsor</button>
-            <button type="button" class="sp-type-tab" data-sp-type="1" data-term="contributor_singular">Contributor</button>
-          </div>
+          <div class="sponsor-type-toggle" id="sponsor-picker-types" role="tablist" aria-label="Sponsor type"></div>
           <div class="sponsor-combobox">
             <input type="text" id="sponsor-search-input" placeholder="Search company, contact or email..." autocomplete="off" role="combobox" aria-expanded="false" aria-controls="sponsor-combo-list">
             <input type="hidden" id="project-sponsor">
             <span class="sponsor-combo-arrow" aria-hidden="true">&#9662;</span>
             <div class="sponsor-combo-list" id="sponsor-combo-list" role="listbox"></div>
           </div>
-          <div class="sponsor-picker-hint">Saving this project will record it in the selected Sponsor's Order History or Contributor's Articles Tracking.</div>
+          <div class="sponsor-picker-hint" id="sponsor-picker-hint">Saving this project will record it in the selected Sponsor's Order History.</div>
         </div>
       </div>
       <div class="form-group">
@@ -198,41 +240,10 @@
       </div>
     </div>
     <div class="modal-footer">
+      <button id="modal-archive" class="btn btn-ghost" style="display:none">Archive</button>
       <button id="modal-cancel" class="btn btn-ghost">Cancel</button>
       <button id="modal-delete" class="btn btn-danger" style="display:none">Delete</button>
       <button id="modal-save" class="btn btn-primary">Save</button>
-    </div>
-  </div>
-</div>
-
-<!-- Admin Modal -->
-<div id="admin-modal" class="modal-overlay" style="display:none">
-  <div class="modal modal-lg">
-    <div class="modal-header">
-      <h2>Admin</h2>
-      <button class="modal-close" id="admin-modal-close">&times;</button>
-    </div>
-    <div class="modal-body">
-      <div class="tabs">
-        <button class="tab-btn active" data-tab="companies" data-term="company_plural">Companies</button>
-        <button class="tab-btn" data-tab="types" data-term-template="{project_plural} {type_plural}">Project Types</button>
-        <button class="tab-btn" data-tab="users">Users</button>
-        <button class="tab-btn" data-tab="statuses" data-term="status_plural">Statuses</button>
-        <button class="tab-btn" data-tab="terminology">Terminology</button>
-        <button class="tab-btn" data-tab="email">Email Settings</button>
-        <button class="tab-btn" data-tab="activity">Activity</button>
-        <button class="tab-btn" data-tab="updates">Updates</button>
-        <button class="tab-btn" data-tab="backup">Backup</button>
-      </div>
-      <div id="tab-companies" class="tab-content active"></div>
-      <div id="tab-types" class="tab-content"></div>
-      <div id="tab-users" class="tab-content"></div>
-      <div id="tab-statuses" class="tab-content"></div>
-      <div id="tab-terminology" class="tab-content"></div>
-      <div id="tab-email" class="tab-content"></div>
-      <div id="tab-activity" class="tab-content"></div>
-      <div id="tab-updates" class="tab-content"></div>
-      <div id="tab-backup" class="tab-content"></div>
     </div>
   </div>
 </div>
@@ -407,16 +418,22 @@ const DEFAULT_TERMS = {
   type_singular: 'Type', type_plural: 'Types',
   status_singular: 'Status', status_plural: 'Statuses',
   stage_singular: 'Stage', stage_plural: 'Stages',
+  track_kind_singular: 'Track Kind', track_kind_plural: 'Track Kinds',
+  catalog_singular: 'Catalog', catalog_plural: 'Catalogs',
+  entity_type_singular: 'Entity Type', entity_type_plural: 'Entity Types',
   view_board: 'Board', view_table: 'Table', view_calendar: 'Calendar',
   view_sponsors: 'Sponsors',
-  sponsor_singular: 'Sponsor', sponsor_plural: 'Sponsors',
-  contributor_singular: 'Contributor', contributor_plural: 'Contributors',
+  view_archive: 'Archive', restore: 'Restore',
   part_date_label: 'Scheduled Live Date',
   hide_completed: 'Hide Completed',
   project_complete: 'Project Complete',
 };
 let TERMS = { ...DEFAULT_TERMS };
 function t(key) { return TERMS[key] || DEFAULT_TERMS[key] || key; }
+function todayStr() {
+  const d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
 function applyTerms() {
   document.querySelectorAll('[data-term]').forEach(el => {
     if (el.tagName === 'TITLE') { el.textContent = t(el.dataset.term); return; }
@@ -431,11 +448,12 @@ function applyTerms() {
 }
 </script>
 <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.0/Sortable.min.js"></script>
-<script src="public/js/api.js"></script>
-<script src="public/js/kanban.js"></script>
-<script src="public/js/table.js"></script>
-<script src="public/js/calendar.js"></script>
-<script src="public/js/sponsors.js"></script>
-<script src="public/js/app.js"></script>
+<script src="public/js/api.js?v=1.3.0"></script>
+        <script src="public/js/kanban.js?v=1.3.0"></script>
+        <script src="public/js/table.js?v=1.3.0"></script>
+        <script src="public/js/calendar.js?v=1.3.0"></script>
+        <script src="public/js/sponsors.js?v=1.3.0"></script>
+        <script src="public/js/archive.js?v=1.3.0"></script>
+        <script src="public/js/app.js?v=1.3.0"></script>
 </body>
 </html>

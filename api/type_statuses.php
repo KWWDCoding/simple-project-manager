@@ -8,7 +8,7 @@ $method = $_SERVER['REQUEST_METHOD'];
 switch ($method) {
     case 'GET':
         $stmt = $db->query("
-            SELECT ts.*, s.name AS status_name, s.slug AS status_slug, pt.name AS type_name
+            SELECT ts.*, s.name AS status_name, s.slug AS status_slug, s.color AS status_color, pt.name AS type_name
             FROM type_statuses ts
             JOIN statuses s ON ts.status_id = s.id
             JOIN project_types pt ON ts.type_id = pt.id

@@ -44,10 +44,10 @@ const TableView = {
       const projectCompleted = APP.isProjectCompleted(p);
       html += `<tr data-project-id="${p.id}" class="project-main-row${projectCompleted ? ' completed' : ''}">
         <td class="table-expand-toggle${hasParts ? '' : ' no-parts'}">${hasParts ? (expanded ? '&#9660;' : '&#9654;') : ''}</td>
-        <td><strong>${this.esc(p.title)}</strong>${projectCompleted ? ` <span class="complete-badge">${t('project_complete')}</span>` : ''}${p.sponsor_name ? `<div class="sponsor-badge table-sponsor" title="${p.sponsor_type == 1 ? 'Contributor' : 'Sponsor'}">${this.esc(p.sponsor_name)}</div>` : ''}</td>
+        <td><strong>${this.esc(p.title)}</strong>${projectCompleted ? ` <span class="complete-badge">${t('project_complete')}</span>` : ''}${p.sponsor_name ? `<div class="sponsor-badge table-sponsor" title="${p.sponsor_type_name || 'Sponsor'}">${this.esc(p.sponsor_name)}</div>` : ''}</td>
         <td>${p.company_name ? `<span class="table-company"><span class="company-dot" style="background:${companyColor}"></span>${this.esc(p.company_name)}</span>` : '-'}</td>
-        <td><span class="table-type">${this.esc(p.type_name || '')}</span></td>
-        <td><span class="table-status">${this.esc(p.status_name || '')}</span></td>
+        <td><span class="table-type${p.type_color ? ' status-pill' : ''}"${p.type_color ? ` style="--pill-color:${p.type_color};--pill-text:${APP.contrastText(p.type_color)}"` : ''}>${this.esc(p.type_name || '')}</span></td>
+        <td><span class="table-status${p.status_color ? ' status-pill' : ''}"${p.status_color ? ` style="--pill-color:${p.status_color};--pill-text:${APP.contrastText(p.status_color)}"` : ''}>${this.esc(p.status_name || '')}</span></td>
         <td class="table-stage-progress">
           <span class="tooltip">
             <div class="table-stage-bar"><div class="fill" style="width:${progress}%"></div></div>

@@ -17,22 +17,10 @@ const Kanban = {
         return s || { id: ps.id, name: ps.name };
       });
     } else {
-      // No type selected — merge all type pipeline orders
-      const positionMap = new Map();
-      for (const tid in APP.typePipelines) {
-        APP.typePipelines[tid].forEach((ps, idx) => {
-          if (!positionMap.has(ps.id) || idx < positionMap.get(ps.id)) {
-            positionMap.set(ps.id, idx);
-          }
-        });
-      }
+      // No type selected — show all active statuses in the main status order
       pipelineStatuses = statuses
         .filter(s => s.is_active != 0)
-        .sort((a, b) => {
-          const posA = positionMap.has(a.id) ? positionMap.get(a.id) : Infinity;
-          const posB = positionMap.has(b.id) ? positionMap.get(b.id) : Infinity;
-          return posA - posB;
-        });
+        .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || (a.id - b.id));
     }
 
     const state = this.loadState();
@@ -60,6 +48,7 @@ const Kanban = {
           <div class="column-cards" data-status-id="${status.id}">
             <div class="column-header">
               <span class="column-toggle">${collapsed ? '▶' : '▼'}</span>
+              ${status.color ? `<span class="column-status-dot" style="--pill-color:${status.color}"></span>` : ''}
               <span class="column-name">${this.esc(status.name)}</span>
               <span class="column-count">${statusProjects.length}</span>
             </div>
@@ -103,6 +92,28 @@ const Kanban = {
     column.classList.toggle('collapsed');
     const toggle = column.querySelector('.column-toggle');
     if (toggle) toggle.textContent = currentlyCollapsed ? '▼' : '▶';
+  },
+
+  removeCard(projectId) {
+    const card = document.querySelector('#kanban-view .project-card[data-project-id="' + projectId + '"]');
+    if (!card) return;
+    const colCards = card.closest('.column-cards');
+    card.remove();
+    if (!colCards) return;
+    const column = colCards.closest('.kanban-column');
+    if (!column) return;
+    const countEl = column.querySelector('.column-count');
+    if (!countEl) return;
+    const next = Math.max(0, (parseInt(countEl.textContent || '0', 10) || 0) - 1);
+    countEl.textContent = next;
+    if (next === 0) {
+      const state = this.loadState();
+      if (!state.manuallyExpanded.includes(String(column.dataset.statusId))) {
+        column.classList.add('collapsed');
+        const toggle = column.querySelector('.column-toggle');
+        if (toggle) toggle.textContent = '▶';
+      }
+    }
   },
 
   autoExpand(statusId) {
@@ -170,6 +181,13 @@ const Kanban = {
         if (card) APP.openPartsModal(parseInt(card.dataset.projectId));
         return;
       }
+      const archiveIcon = e.target.closest('.card-archive-icon');
+      if (archiveIcon) {
+        if (!APP.canEdit) return;
+        const card = archiveIcon.closest('.project-card');
+        if (card) this.archiveCard(parseInt(card.dataset.projectId));
+        return;
+      }
     });
   },
 
@@ -197,6 +215,16 @@ const Kanban = {
           <span class="tooltip">
             <img src="public/img/${p.parts && p.parts.length > 0 ? 'has-parts' : 'parts'}.png" class="card-parts-icon icon-img" alt="${t('part_plural')}">
             <span class="tooltiptext">Edit ${t('part_plural')}</span>
+          </span>
+          <span class="tooltip">
+            <svg class="icon-img card-archive-icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+              <g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 8h14l1.5 12h-17L5 8z"/>
+                <path d="M8 8V6a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+                <path d="M9 14h6"/>
+              </g>
+            </svg>
+            <span class="tooltiptext">${t('view_archive')}</span>
           </span>` : '';
     return `
       <div class="project-card${completed ? ' completed' : ''}" data-project-id="${p.id}" style="--company-color:${companyColor}" draggable="false">
@@ -207,8 +235,8 @@ const Kanban = {
         </div>
         <div class="card-meta">
           ${p.company_name ? `<span class="card-company"><span class="company-dot" style="background:${companyColor}"></span>${this.esc(p.company_name)}</span>` : ''}
-          ${p.sponsor_name ? `<span class="sponsor-badge" title="${p.sponsor_type == 1 ? 'Contributor' : 'Sponsor'}">${this.esc(p.sponsor_name)}</span>` : ''}
-          <span class="card-type">${this.esc(p.type_name || '')}</span>
+          ${p.sponsor_name ? `<span class="sponsor-badge" title="${p.sponsor_type_name || 'Sponsor'}">${this.esc(p.sponsor_name)}</span>` : ''}
+          <span class="card-type${p.type_color ? ' status-pill' : ''}"${p.type_color ? ` style="--pill-color:${p.type_color};--pill-text:${APP.contrastText(p.type_color)}"` : ''}>${this.esc(p.type_name || '')}</span>
         </div>
         ${dateStr ? `<div class="card-publish-date">${dateStr}</div>` : ''}
         <div class="card-stage-progress">
@@ -275,6 +303,17 @@ const Kanban = {
       });
       this.sortables.push(sortable);
     });
+  },
+
+  async archiveCard(projectId) {
+    if (!await APP.confirm('Archive this ' + t('project_singular').toLowerCase() + '?', { okText: t('view_archive') })) return;
+    try {
+      await API.archiveProject(projectId);
+      APP.toast(t('project_singular') + ' archived', 'success');
+      APP.applyProjectRemoval(projectId, 'archived');
+    } catch (e) {
+      APP.toast('Failed to archive: ' + e.message, 'error');
+    }
   },
 
   destroy() {

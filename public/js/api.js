@@ -36,7 +36,7 @@ const API = {
   del(endpoint) { return this.request('DELETE', endpoint); },
 
   // Specific endpoints
-  login(username, password) { return this.post('auth.php', { username, password }); },
+  login(username, password, remember) { return this.post('auth.php', { username, password, remember: !!remember }); },
   logout() { return this.request('DELETE', 'auth.php'); },
   checkSession() { return this.get('auth.php'); },
 
@@ -57,6 +57,7 @@ const API = {
     if (filters.type_id) params.set('type_id', filters.type_id);
     if (filters.status_id) params.set('status_id', filters.status_id);
     if (filters.search) params.set('search', filters.search);
+    if (filters.archived) params.set('archived', '1');
     const qs = params.toString();
     return this.get('projects.php' + (qs ? '?' + qs : ''));
   },
@@ -65,14 +66,41 @@ const API = {
   createProject(data) { return this.post('projects.php', data); },
   updateProject(id, data) { return this.put('projects.php?id=' + id, data); },
   deleteProject(id) { return this.del('projects.php?id=' + id); },
+  archiveProject(id) { return this.post('projects.php?action=archive&id=' + id, {}); },
+  restoreProject(id) { return this.post('projects.php?action=restore&id=' + id, {}); },
+  getArchivedCount() {
+    return this.get('projects.php?archived=1&count=1').then(r => (r && r.count) || 0);
+  },
 
   getCompanies() { return this.get('companies.php'); },
   getTypes() { return this.get('types.php'); },
+  updateType(id, data) { return this.put('types.php?id=' + id, data); },
   getStatuses() { return this.get('statuses.php'); },
   createStatus(data) { return this.post('statuses.php', data); },
   updateStatus(id, data) { return this.put('statuses.php?id=' + id, data); },
   deleteStatus(id, moveTo) { return this.del('statuses.php?id=' + id + (moveTo ? '&move_to=' + moveTo : '')); },
   reorderStatuses(order) { return this.put('statuses.php', { order }); },
+  getSponsorStatuses() { return this.get('sponsor_statuses.php'); },
+  updateSponsorStatus(id, data) { return this.put('sponsor_statuses.php?id=' + id, data); },
+
+  // Track kinds (pluggable sponsor/contributor activity kinds)
+  getTrackKinds() { return this.get('track_kinds.php'); },
+  getTrackKind(id) { return this.get('track_kinds.php?id=' + id); },
+  createTrackKind(data) { return this.post('track_kinds.php', data); },
+  updateTrackKind(id, data) { return this.put('track_kinds.php?id=' + id, data); },
+  deleteTrackKind(id) { return this.del('track_kinds.php?id=' + id); },
+  reorderTrackKinds(order) { return this.put('track_kinds.php', { order }); },
+
+  // Catalogs (generic option lists, replaces order types)
+  getCatalogs() { return this.get('catalogs.php'); },
+  createCatalog(data) { return this.post('catalogs.php', data); },
+  updateCatalog(id, data) { return this.put('catalogs.php?id=' + id, data); },
+  deleteCatalog(id) { return this.del('catalogs.php?id=' + id); },
+  reorderCatalogs(order) { return this.put('catalogs.php', { order }); },
+  createCatalogOption(catalogId, data) { return this.post('catalogs.php?action=option&catalog_id=' + catalogId, data); },
+  updateCatalogOption(id, data) { return this.put('catalogs.php?action=option&id=' + id, data); },
+  deleteCatalogOption(id) { return this.del('catalogs.php?action=option&id=' + id); },
+  reorderCatalogOptions(catalogId, order) { return this.put('catalogs.php?action=option', { catalog_id: catalogId, order }); },
   getTypeStatuses() { return this.get('type_statuses.php'); },
   addTypeStatus(data) { return this.post('type_statuses.php', data); },
   removeTypeStatus(typeId, statusId) { return this.del('type_statuses.php?type_id=' + typeId + '&status_id=' + statusId); },
@@ -106,7 +134,7 @@ const API = {
   // Sponsors / Contributors
   getSponsors(filters = {}) {
     const params = new URLSearchParams();
-    if (filters.type !== undefined && filters.type !== '') params.set('type', filters.type);
+    if (filters.entity_type_id !== undefined && filters.entity_type_id !== '') params.set('entity_type_id', filters.entity_type_id);
     if (filters.status) params.set('status', filters.status);
     if (filters.search) params.set('search', filters.search);
     const qs = params.toString();
@@ -116,6 +144,14 @@ const API = {
   createSponsor(data) { return this.post('sponsors.php', data); },
   updateSponsor(id, data) { return this.put('sponsors.php?id=' + id, data); },
   deleteSponsor(id) { return this.del('sponsors.php?id=' + id); },
+
+  // Entity types (Sponsor / Contributor / custom)
+  getEntityTypes() { return this.get('entity_types.php'); },
+  createEntityType(data) { return this.post('entity_types.php', data); },
+  updateEntityType(id, data) { return this.put('entity_types.php?id=' + id, data); },
+  deleteEntityType(id, moveTo) { return this.del('entity_types.php?id=' + id + (moveTo ? '&move_to=' + moveTo : '')); },
+  deleteEntityTypeRecords(id) { return this.del('entity_types.php?id=' + id + '&delete_entities=1'); },
+  reorderEntityTypes(order) { return this.put('entity_types.php', { order }); },
 
   // Messages
   getMessages(box = 'inbox') { return this.get('messages.php?box=' + box); },

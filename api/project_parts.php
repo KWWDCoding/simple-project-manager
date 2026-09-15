@@ -48,6 +48,8 @@ switch ($method) {
             'changes' => ['project' => $projInfo ? $projInfo['project_name'] : ''],
         ]);
 
+        restoreProjectIfNotCompleted($db, (int)$data['project_id']);
+
         respond($part);
         break;
     case 'PUT':
@@ -93,6 +95,8 @@ switch ($method) {
             ]);
         }
 
+        restoreProjectIfNotCompleted($db, (int)$partProjectId);
+
         $stmt = $db->prepare("SELECT * FROM project_parts WHERE id = ?");
         $stmt->execute([$id]);
         respond($stmt->fetch());
@@ -123,6 +127,9 @@ switch ($method) {
         ]);
 
         $db->prepare("DELETE FROM project_parts WHERE id = ?")->execute([$id]);
+
+        restoreProjectIfNotCompleted($db, (int)$partProjectId);
+
         respond(['message' => 'Deleted']);
         break;
     default:

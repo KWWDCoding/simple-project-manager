@@ -3,6 +3,8 @@ const APP = {
   companies: [],
   types: [],
   statuses: [],
+  catalogs: [],
+  trackKinds: [],
   projects: [],
   filters: { company_id: '', type_id: '', status_id: '', search: '' },
   currentView: 'kanban',
@@ -132,31 +134,16 @@ const APP = {
     this.setupListeners();
 
     // Restore sponsors view type and initialize its events
-    SponsorsView.type = sessionStorage.getItem('sponsor-type') === '1' ? 1 : 0;
+    SponsorsView.type = this.resolveSponsorType(sessionStorage.getItem('sponsor-type'));
     SponsorsView.initEvents();
 
     // Load projects and render
     await this.refresh();
 
-    // Handle view switching
-    document.querySelectorAll('.view-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('.view-btn').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        this.switchView(btn.dataset.view);
-      });
-    });
-
-    // Hash-based initial view
-    if (location.hash) {
-      const view = location.hash.replace('#', '');
-      if (['kanban', 'table', 'calendar', 'sponsors'].includes(view)) {
-        this.switchView(view);
-        document.querySelectorAll('.view-btn').forEach(b => {
-          b.classList.toggle('active', b.dataset.view === view);
-        });
-      }
-    }
+    // Handle view switching + hash-based initial view
+    this.bindViewButtons();
+    this.bindAdminTabs();
+    this.applyHashView();
 
     // Show admin button and hide add button if needed
     if (!this.canEdit) {
@@ -332,19 +319,24 @@ const APP = {
 
   async loadReferenceData() {
     try {
-      [this.companies, this.types, this.statuses, this.typeStatuses] = await Promise.all([
+      [this.companies, this.types, this.statuses, this.typeStatuses, this.catalogs, this.trackKinds, this.sponsorStatuses, this.entityTypes] = await Promise.all([
         API.getCompanies(),
         API.getTypes(),
         API.getStatuses(),
         API.getTypeStatuses(),
+        API.getCatalogs(),
+        API.getTrackKinds(),
+        API.getSponsorStatuses(),
+        API.getEntityTypes(),
       ]);
       this.sponsors = this.buildSponsorRecords(await API.getSponsors());
+      this.buildSponsorStatusMap();
 
       // Build type pipelines map
       this.typePipelines = {};
       for (const ts of this.typeStatuses) {
         if (!this.typePipelines[ts.type_id]) this.typePipelines[ts.type_id] = [];
-        this.typePipelines[ts.type_id].push({ id: ts.status_id, name: ts.status_name, sort_order: ts.sort_order });
+        this.typePipelines[ts.type_id].push({ id: ts.status_id, name: ts.status_name, color: ts.status_color, sort_order: ts.sort_order });
       }
       for (const typeId in this.typePipelines) {
         this.typePipelines[typeId].sort((a, b) => a.sort_order - b.sort_order);
@@ -371,9 +363,41 @@ const APP = {
   },
 
   initSponsorPicker() {
-    this.sponsorPicker = { type: 0, query: '', selected: null, focus: -1, open: false };
+    this.sponsorPicker = {
+      type: this.resetSponsorType(),
+      query: '',
+      selected: null,
+      focus: -1,
+      open: false,
+    };
+    this.renderSponsorPickerTypeTabs();
     this.renderSponsorList();
     this.setupSponsorPicker();
+  },
+
+  resetSponsorType() {
+    const types = (this.entityTypes || []).filter(et => et.is_active == 1);
+    return types.length ? parseInt(types[0].id) : 0;
+  },
+
+  resolveSponsorType(val) {
+    const types = (this.entityTypes || []).filter(et => et.is_active == 1);
+    if (val != null && types.some(et => String(et.id) === String(val))) return parseInt(val);
+    return types.length ? parseInt(types[0].id) : 0;
+  },
+
+  renderSponsorPickerTypeTabs() {
+    const container = document.getElementById('sponsor-picker-types');
+    if (!container) return;
+    const st = this.sponsorPicker;
+    if (!(this.entityTypes || []).some(et => et.is_active == 1 && String(et.id) === String(st.type))) {
+      st.type = this.resetSponsorType();
+      st.selected = null;
+    }
+    container.innerHTML = (this.entityTypes || []).filter(et => et.is_active == 1).map(et =>
+      `<button type="button" class="sp-type-tab${String(et.id) === String(st.type) ? ' active' : ''}" data-sp-type="${et.id}" role="tab">${this.esc(et.name)}</button>`
+    ).join('');
+    this.updateSponsorPickerHint();
   },
 
   sponsorDisplayName(s) {
@@ -390,7 +414,7 @@ const APP = {
         rec = {
           id: r.sponsor_id,
           name: r.name || null,
-          type: r.type,
+          type: r.entity_type_id,
           blacklisted: r.blacklisted,
           contact_count: r.contact_count || 0,
           contacts: [],
@@ -425,7 +449,13 @@ const APP = {
   },
 
   sponsorTypeTag(type) {
-    return t(type == 0 ? 'sponsor_singular' : 'contributor_singular');
+    const et = (this.entityTypes || []).find(e => String(e.id) === String(type));
+    return et ? et.name : 'Sponsor';
+  },
+
+  sponsorTypePlural(type) {
+    const et = (this.entityTypes || []).find(e => String(e.id) === String(type));
+    return et ? et.name_plural : 'Sponsors';
   },
 
   renderSponsorList() {
@@ -457,7 +487,7 @@ const APP = {
     if (!items.length) {
       const empty = document.createElement('div');
       empty.className = 'sponsor-combo-empty';
-      empty.textContent = 'No matching ' + t(st.type == 0 ? 'sponsor_plural' : 'contributor_plural').toLowerCase() + ' found';
+      empty.textContent = 'No matching ' + this.sponsorTypePlural(st.type).toLowerCase() + ' found';
       list.appendChild(empty);
       return;
     }
@@ -504,8 +534,21 @@ const APP = {
     const st = this.sponsorPicker;
     st.type = type;
     document.querySelectorAll('.sp-type-tab').forEach(btn => {
-      btn.classList.toggle('active', Number(btn.dataset.spType) === type);
+      btn.classList.toggle('active', String(btn.dataset.spType) === String(type));
     });
+    this.updateSponsorPickerHint();
+  },
+
+  updateSponsorPickerHint() {
+    const hint = document.getElementById('sponsor-picker-hint');
+    if (!hint) return;
+    const st = this.sponsorPicker;
+    const et = (this.entityTypes || []).find(e => String(e.id) === String(st.type));
+    const label = et ? et.name : 'Sponsor';
+    const kinds = (et && Array.isArray(et.track_kinds) ? et.track_kinds : []).filter(k => k.link_to_project == 1);
+    hint.textContent = kinds.length
+      ? `Saving this ${t('project_singular')} will record it in the selected ${label}'s ${kinds.map(k => k.name_plural).join(', ')}.`
+      : `The selected ${label} type has no ${t('project_singular')}-linked kinds, so saving this ${t('project_singular')} won't create history records.`;
   },
 
   changeSponsorType(type) {
@@ -604,9 +647,13 @@ const APP = {
       if (row) this.selectSponsor(row.dataset.id);
     });
 
-    document.querySelectorAll('.sp-type-tab').forEach(btn => {
-      btn.addEventListener('click', () => this.changeSponsorType(Number(btn.dataset.spType)));
-    });
+    const typeTabs = document.getElementById('sponsor-picker-types');
+    if (typeTabs) {
+      typeTabs.addEventListener('click', e => {
+        const btn = e.target.closest('.sp-type-tab');
+        if (btn) this.changeSponsorType(Number(btn.dataset.spType));
+      });
+    }
 
     const arrow = document.querySelector('.sponsor-combo-arrow');
     if (arrow) arrow.addEventListener('click', e => {
@@ -629,7 +676,7 @@ const APP = {
     document.getElementById('project-sponsor').value = '';
     const input = document.getElementById('sponsor-search-input');
     if (input) input.value = '';
-    this.setSponsorType(0);
+    this.setSponsorType(this.resetSponsorType());
     this.closeSponsorList();
   },
 
@@ -754,6 +801,10 @@ const APP = {
       if (!this.canEdit) { this.toast('View-only mode', 'info'); return; }
       this.deleteProject();
     });
+    document.getElementById('modal-archive').addEventListener('click', () => {
+      if (!this.canEdit) { this.toast('View-only mode', 'info'); return; }
+      this.toggleArchiveProject();
+    });
 
     // Close modal on overlay click
     document.getElementById('project-modal').addEventListener('click', e => {
@@ -796,11 +847,8 @@ const APP = {
     }
 
     // Admin
-    document.getElementById('admin-btn').addEventListener('click', () => this.openAdmin());
-    document.getElementById('admin-modal-close').addEventListener('click', () => this.closeAdminModal());
-    document.getElementById('admin-modal').addEventListener('click', e => {
-      if (e.target === e.currentTarget) this.closeAdminModal();
-    });
+    document.getElementById('admin-btn').addEventListener('click', () => this.switchView('admin'));
+    document.getElementById('admin-back-btn').addEventListener('click', () => this.switchView(this._prevView || 'kanban'));
 
     // Messages
     document.getElementById('messages-btn').addEventListener('click', () => this.openMessages());
@@ -826,8 +874,6 @@ const APP = {
           document.getElementById('confirm-cancel-btn').click();
         } else if (document.getElementById('messages-modal').style.display !== 'none') {
           this.closeMessagesModal();
-        } else if (document.getElementById('admin-modal').style.display !== 'none') {
-          this.closeAdminModal();
         } else if (document.getElementById('parts-modal').style.display !== 'none') {
           this.closePartsModal();
         } else if (document.getElementById('profile-modal').style.display !== 'none') {
@@ -842,7 +888,7 @@ const APP = {
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         const calendarView = document.getElementById('calendar-view');
         if (calendarView && calendarView.classList.contains('active')) {
-          const modals = ['project-modal', 'parts-modal', 'profile-modal', 'admin-modal'];
+          const modals = ['project-modal', 'parts-modal', 'profile-modal'];
           const anyOpen = modals.some(id => document.getElementById(id).style.display !== 'none');
           if (!anyOpen) {
             e.preventDefault();
@@ -865,7 +911,7 @@ const APP = {
       if (e.ctrlKey === needsCtrl && e.altKey === needsAlt && e.shiftKey === needsShift &&
           e.key.toLowerCase() === needsKey) {
         // Only trigger when no modal is open
-        const modals = ['project-modal', 'parts-modal', 'profile-modal', 'admin-modal'];
+        const modals = ['project-modal', 'parts-modal', 'profile-modal'];
         const anyOpen = modals.some(id => document.getElementById(id).style.display !== 'none');
         if (!anyOpen) {
           e.preventDefault();
@@ -888,7 +934,7 @@ const APP = {
     errorEl.textContent = '';
     errorEl.style.color = '';
     try {
-      this.user = await API.login(username, password);
+      this.user = await API.login(username, password, document.getElementById('login-remember').checked);
       this.hideLogin();
 
       // Load user preferences
@@ -909,8 +955,22 @@ const APP = {
         API.checkForUpdates().catch(() => {});
       }
 
+      // Restore kanban type tab, default to All
+      this.kanbanTypeId = sessionStorage.getItem('kanban-type-id');
+      if (this.kanbanTypeId === null) {
+        this.kanbanTypeId = '';
+      }
+      this.filters.type_id = this.kanbanTypeId;
+
       await this.refresh();
       this.setupListeners();
+
+      // Bind view navigation and restore sponsors view state (same as init)
+      this.bindViewButtons();
+      this.bindAdminTabs();
+      SponsorsView.type = this.resolveSponsorType(sessionStorage.getItem('sponsor-type'));
+      SponsorsView.initEvents();
+      this.applyHashView();
       if (!this.canEdit) {
         document.getElementById('add-project-btn').style.display = 'none';
       }
@@ -951,15 +1011,16 @@ const APP = {
       status_id: document.getElementById('filter-status').value,
       search: document.getElementById('filter-search').value,
     };
+    if (this.currentView === 'archive') this.filters.archived = '1';
     this.refresh();
   },
 
   async refresh() {
-    if (this.loading) return;
     if (this.currentView === 'sponsors') {
       SponsorsView.load();
       return;
     }
+    if (this.loading) return;
     this.showLoading(true);
     try {
       const activeFilters = {};
@@ -980,6 +1041,7 @@ const APP = {
       }
 
       this.renderCurrentView();
+      this.updateArchiveBadge();
     } catch (e) {
       this.toast('Failed to load projects: ' + e.message, 'error');
     }
@@ -1004,7 +1066,7 @@ const APP = {
 
   renderCurrentView() {
     let projects = this.projects;
-    if (document.getElementById('filter-hide-completed').checked) {
+    if (this.currentView !== 'archive' && document.getElementById('filter-hide-completed').checked) {
       projects = projects
         .filter(p => !this.isProjectCompleted(p))
         .map(p => {
@@ -1022,14 +1084,45 @@ const APP = {
       case 'table': TableView.render(projects, this.filters); break;
       case 'calendar': CalendarView.render(projects, this.filters); break;
       case 'sponsors': SponsorsView.render(); break;
+      case 'archive': ArchiveView.render(projects, this.filters); break;
+      case 'admin': break;
     }
   },
 
+  bindViewButtons() {
+    document.querySelectorAll('.view-btn').forEach(btn => {
+      if (btn.dataset._bound) return;
+      btn.dataset._bound = '1';
+      btn.addEventListener('click', () => this.switchView(btn.dataset.view));
+    });
+  },
+
+  bindAdminTabs() {
+    document.querySelectorAll('#admin-view .tab-btn').forEach(btn => {
+      if (btn.dataset._bound) return;
+      btn.dataset._bound = '1';
+      btn.addEventListener('click', () => this.renderAdminTab(btn.dataset.tab));
+    });
+  },
+
+  applyHashView() {
+    if (!location.hash) return;
+    const view = location.hash.replace('#', '');
+    const allowed = ['kanban', 'table', 'calendar', 'sponsors', 'archive', 'admin'];
+    if (!allowed.includes(view)) return;
+    if (view === 'admin' && !(this.isSuperAdmin || this.isRegularAdmin)) return;
+    this.switchView(view);
+  },
+
   switchView(view) {
+    if (view === 'admin' && !(this.isSuperAdmin || this.isRegularAdmin)) return;
+    if (view === 'admin') this._prevView = this.currentView;
     this.currentView = view;
     location.hash = view;
     document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
     document.getElementById(view + '-view').classList.add('active');
+    document.querySelectorAll('.view-btn').forEach(b => b.classList.toggle('active', view !== 'admin' && b.dataset.view === view));
+    document.getElementById('admin-btn').classList.toggle('active', view === 'admin');
 
     // Sponsors view has its own toolbar/filters
     if (view === 'sponsors') {
@@ -1037,7 +1130,19 @@ const APP = {
       this.refresh();
       return;
     }
+
+    // Admin view has its own tabs
+    if (view === 'admin') {
+      document.getElementById('filters-bar').style.display = 'none';
+      this.prepareAdminTabs();
+      this.renderAdminTab(this.isSuperAdmin ? 'companies' : 'users');
+      return;
+    }
+
     document.getElementById('filters-bar').style.display = '';
+
+    if (view === 'archive') this.filters.archived = '1';
+    else delete this.filters.archived;
 
     // Kanban: type tabs control the filter; table/calendar use dropdown
     if (view === 'kanban') {
@@ -1073,10 +1178,11 @@ const APP = {
     document.getElementById('project-type').value = this.types[0]?.id || '';
     const ideaStatus = this.getStatusBySlug('idea');
     document.getElementById('project-status').value = ideaStatus ? ideaStatus.id : (this.statuses[0]?.id || '');
-    document.getElementById('project-date').value = '';
+    document.getElementById('project-date').value = todayStr();
     document.getElementById('project-date-group').style.display = '';
     document.getElementById('project-notes').value = '';
     document.getElementById('modal-delete').style.display = 'none';
+    document.getElementById('modal-archive').style.display = 'none';
     document.getElementById('project-modal').style.display = '';
     document.getElementById('project-title').focus();
   },
@@ -1103,10 +1209,13 @@ const APP = {
       this.sponsorPicker.selected = sid ? String(sid) : null;
       const searchInput = document.getElementById('sponsor-search-input');
       if (searchInput) searchInput.value = sp ? this.sponsorDisplayName(sp) : '';
-      this.setSponsorType(sp ? sp.type : 0);
+      this.setSponsorType(sp ? sp.type : this.resetSponsorType());
       this.closeSponsorList();
 
       document.getElementById('modal-delete').style.display = this.canEdit ? '' : 'none';
+      const archiveBtn = document.getElementById('modal-archive');
+      archiveBtn.style.display = this.canEdit ? '' : 'none';
+      archiveBtn.textContent = p.archived_at ? t('restore') : t('view_archive');
       document.getElementById('project-modal').style.display = '';
     } catch (e) {
       this.toast('Failed to load project: ' + e.message, 'error');
@@ -1136,14 +1245,20 @@ const APP = {
 
     try {
       if (id) {
-        await API.updateProject(id, data);
+        const updated = await API.updateProject(id, data);
         this.toast(t('project_singular') + ' updated', 'success');
+        this.closeModal();
+        if (this.currentView === 'archive' && !this.isProjectCompleted(updated)) {
+          this.applyProjectRemoval(id, 'restored');
+        } else {
+          await this.refresh();
+        }
       } else {
         await API.createProject(data);
         this.toast(t('project_singular') + ' created', 'success');
+        this.closeModal();
+        await this.refresh();
       }
-      this.closeModal();
-      await this.refresh();
     } catch (e) {
       this.toast('Failed to save: ' + e.message, 'error');
     }
@@ -1161,6 +1276,67 @@ const APP = {
       await this.refresh();
     } catch (e) {
       this.toast('Failed to delete: ' + e.message, 'error');
+    }
+  },
+
+  async toggleArchiveProject() {
+    const id = document.getElementById('project-id').value;
+    if (!id) return;
+    const isRestore = document.getElementById('modal-archive').textContent === t('restore');
+    const verb = (isRestore ? t('restore') : t('view_archive')).toLowerCase();
+    if (!await this.confirm((isRestore ? 'Restore this ' : 'Archive this ') + t('project_singular').toLowerCase() + '?', { okText: isRestore ? t('restore') : t('view_archive') })) return;
+    try {
+      if (isRestore) {
+        await API.restoreProject(id);
+        this.toast(t('project_singular') + ' restored', 'success');
+      } else {
+        await API.archiveProject(id);
+        this.toast(t('project_singular') + ' archived', 'success');
+      }
+      this.closeModal();
+      this.applyProjectRemoval(id, isRestore ? 'restored' : 'archived');
+    } catch (e) {
+      this.toast('Failed to ' + verb + ': ' + e.message, 'error');
+    }
+  },
+
+  async updateArchiveBadge() {
+    try {
+      const n = await API.getArchivedCount();
+      const el = document.getElementById('archive-count');
+      if (el) {
+        el.textContent = n;
+        el.style.display = n > 0 ? '' : 'none';
+      }
+    } catch (e) { /* ignore */ }
+  },
+
+  _adjustArchiveBadge(delta) {
+    const el = document.getElementById('archive-count');
+    if (!el) return;
+    const cur = parseInt(el.textContent || '0', 10) || 0;
+    const next = Math.max(0, cur + delta);
+    el.textContent = next;
+    el.style.display = next > 0 ? '' : 'none';
+  },
+
+  applyProjectRemoval(projectId, kind) {
+    this.projects = this.projects.filter(p => p.id != projectId);
+    this._adjustArchiveBadge(kind === 'archived' ? 1 : -1);
+    switch (this.currentView) {
+      case 'kanban':
+        Kanban.removeCard(projectId);
+        break;
+      case 'table':
+        document.querySelectorAll('#table-view [data-project-id="' + projectId + '"]').forEach(el => el.remove());
+        TableView._expanded.delete(projectId);
+        break;
+      case 'calendar':
+        CalendarView.removeProject(projectId);
+        break;
+      case 'archive':
+        ArchiveView.removeRow(projectId);
+        break;
     }
   },
 
@@ -1204,7 +1380,7 @@ const APP = {
   _partRowHtml(data) {
     const escapedTitle = this.esc(data.title || '');
     const placeholder = this.esc(data.placeholder || t('part_singular') + ' title');
-    const dateVal = data.date || '';
+    const dateVal = data.date || (data.partId ? '' : todayStr());
     const dateLabel = this.esc(t('part_date_label'));
     const partIdAttr = data.partId ? ` data-part-id="${data.partId}"` : '';
     return `<div class="part-row"${partIdAttr}>
@@ -1446,43 +1622,16 @@ const APP = {
   },
 
   // --- Admin ---
-  async openAdmin() {
-    document.getElementById('admin-modal').style.display = '';
-
-    const adminTabs = document.querySelectorAll('#admin-modal .tabs .tab-btn');
-    if (!this.isSuperAdmin) {
-      const superAdminTabs = ['companies', 'types', 'statuses', 'terminology', 'email', 'updates', 'backup'];
-      adminTabs.forEach(btn => {
-        if (superAdminTabs.includes(btn.dataset.tab)) {
-          btn.style.display = 'none';
-        } else {
-          btn.style.display = '';
-        }
-      });
-      adminTabs.forEach(b => b.classList.remove('active'));
-      const usersTab = document.querySelector('#admin-modal .tabs .tab-btn[data-tab="users"]');
-      if (usersTab) usersTab.classList.add('active');
-      await this.renderAdminTab('users');
-    } else {
-      adminTabs.forEach(btn => btn.style.display = '');
-      await this.renderAdminTab('companies');
-    }
-
-    document.querySelectorAll('#admin-modal .tab-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('#admin-modal .tab-btn').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        this.renderAdminTab(btn.dataset.tab);
-      });
+  prepareAdminTabs() {
+    const superAdminTabs = ['companies', 'types', 'statuses', 'terminology', 'email', 'updates', 'backup'];
+    document.querySelectorAll('#admin-view .tab-btn').forEach(btn => {
+      btn.style.display = (this.isSuperAdmin || !superAdminTabs.includes(btn.dataset.tab)) ? '' : 'none';
     });
   },
 
-  closeAdminModal() {
-    document.getElementById('admin-modal').style.display = 'none';
-  },
-
   async renderAdminTab(tab) {
-    document.querySelectorAll('#admin-modal .tab-content').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('#admin-view .tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+    document.querySelectorAll('#admin-view .tab-content').forEach(t => t.classList.remove('active'));
     const el = document.getElementById('tab-' + tab);
     if (!el) return;
     el.classList.add('active');
@@ -1492,6 +1641,10 @@ const APP = {
       case 'types': this.renderAdminTypes(el); break;
       case 'users': this.renderAdminUsers(el); break;
       case 'statuses': this.renderAdminStatuses(el); break;
+      case 'sponsor-statuses': this.renderAdminSponsorStatuses(el); break;
+      case 'track-kinds': this.renderAdminTrackKinds(el); break;
+      case 'catalogs': this.renderAdminCatalogs(el); break;
+      case 'entity-types': this.renderAdminEntityTypes(el); break;
       case 'terminology': this.renderAdminTerminology(el); break;
       case 'email': this.renderAdminEmail(el); break;
       case 'activity': this.renderAdminActivity(el); break;
@@ -1647,6 +1800,7 @@ const APP = {
       statuses.map(s => `
         <div class="admin-item" data-status-id="${s.id}" data-active="${s.is_active}">
           <span class="item-name status-name">${this.esc(s.name)}</span>
+          <input type="color" class="status-color-picker" data-id="${s.id}" value="${s.color || '#6b7280'}">
           <label class="toggle-switch${s.is_active == 1 ? ' active' : ''}" data-id="${s.id}">
             <span class="toggle-slider"></span>
             <span class="toggle-label">${s.is_active == 1 ? 'Active' : 'Inactive'}</span>
@@ -1702,6 +1856,18 @@ const APP = {
           if (e.key === 'Enter') { input.blur(); }
           if (e.key === 'Escape') { this.renderAdminStatuses(el); }
         });
+      });
+    });
+
+    // Color picker
+    el.querySelectorAll('.status-color-picker').forEach(picker => {
+      picker.addEventListener('change', async () => {
+        const id = picker.dataset.id;
+        try {
+          await API.updateStatus(id, { color: picker.value });
+          this.toast('Color updated', 'success');
+          await this._refreshStatusData();
+        } catch (e) { this.toast(e.message, 'error'); }
       });
     });
 
@@ -1768,16 +1934,801 @@ const APP = {
       });
     });
 
+    const list = el.querySelector('#status-admin-list');
+    if (list && typeof Sortable !== 'undefined') {
+      Sortable.create(list, {
+        animation: 150,
+        handle: '.status-name',
+        ghostClass: 'sortable-ghost',
+        onEnd: async () => {
+          const order = Array.from(list.querySelectorAll('.admin-item')).map(i => i.dataset.statusId);
+          try { await API.reorderStatuses(order); await this._refreshStatusData(); }
+          catch (e) { this.toast(e.message, 'error'); }
+        },
+      });
+    }
+
+  },
+
+  async renderAdminSponsorStatuses(el) {
+    let statuses;
+    try { statuses = await API.getSponsorStatuses(); } catch (e) { el.innerHTML = '<p>Failed to load.</p>'; return; }
+    let html = '<div class="admin-list">' +
+      statuses.map(s => `
+        <div class="admin-item" data-sponsor-status-id="${s.id}">
+          <span class="item-name">${this.esc(s.name)}</span>
+          <input type="color" class="sponsor-status-color-picker" data-id="${s.id}" value="${s.color || '#6b7280'}">
+        </div>
+      `).join('') + '</div>';
+    el.innerHTML = html;
+
+    // Color picker
+    el.querySelectorAll('.sponsor-status-color-picker').forEach(picker => {
+      picker.addEventListener('change', async () => {
+        const id = picker.dataset.id;
+        try {
+          await API.updateSponsorStatus(id, { color: picker.value });
+          this.toast('Color updated', 'success');
+          await this._refreshStatusData();
+        } catch (e) { this.toast(e.message, 'error'); }
+      });
+    });
+  },
+
+  async refreshCatalogs() {
+    this.catalogs = await API.getCatalogs();
+  },
+
+  async refreshTrackKinds() {
+    this.trackKinds = await API.getTrackKinds();
+  },
+
+  async renderAdminCatalogs(el) {
+    let catalogs;
+    try { catalogs = await API.getCatalogs(); } catch (e) { el.innerHTML = '<p>Failed to load.</p>'; return; }
+    this.catalogs = catalogs;
+
+    let html = '<div class="admin-list" id="catalogs-admin-list">';
+    for (const cat of catalogs) {
+      html += `
+        <div class="catalog-item" data-catalog-id="${cat.id}" data-active="${cat.is_active}">
+          <div class="admin-item catalog-header">
+            <span class="item-name catalog-name">${this.esc(cat.name)}</span>
+            <span class="catalog-meta">${cat.options.length} option${cat.options.length === 1 ? '' : 's'}${cat.field_count ? ` · used by ${cat.field_count} field${cat.field_count === 1 ? '' : 's'}` : ''}</span>
+            <label class="toggle-switch${cat.is_active == 1 ? ' active' : ''}" data-id="${cat.id}">
+              <span class="toggle-slider"></span>
+              <span class="toggle-label">${cat.is_active == 1 ? 'Active' : 'Inactive'}</span>
+            </label>
+            <div class="item-actions">
+              <button class="edit" data-id="${cat.id}">Edit</button>
+              <button class="delete" data-id="${cat.id}">Delete</button>
+            </div>
+          </div>
+          <div class="catalog-options">
+            ${cat.options.length ? cat.options.map(o => `
+              <div class="catalog-option" data-option-id="${o.id}">
+                <div class="catalog-option-main">
+                  <span class="catalog-option-name">${this.esc(o.name)}</span>
+                  <button class="btn btn-ghost btn-sm option-toggle" title="Toggle active">${o.is_active == 1 ? 'Active' : 'Inactive'}</button>
+                  <button class="row-remove option-remove" title="Remove option">&times;</button>
+                </div>
+                <div class="catalog-option-types">
+                  ${(this.entityTypes || []).map(et =>
+                    `<label class="order-type-check"><input type="checkbox" class="option-sp-type" data-sp-type="${et.id}"${(o.sponsor_types || []).map(String).includes(String(et.id)) ? ' checked' : ''}> ${this.esc(et.name)}</label>`
+                  ).join('')}
+                </div>
+              </div>`).join('') : '<div class="no-rows">No options yet.</div>'}
+          </div>
+          <div class="catalog-add-option">
+            <input type="text" class="new-option-name" placeholder="New option name e.g. Link">
+            <button type="button" class="btn btn-ghost btn-sm add-option" data-catalog-id="${cat.id}">+ Add Option</button>
+          </div>
+        </div>`;
+    }
+    html += '</div>';
+    html += `<div class="admin-add-section">
+      <h4 class="admin-add-title">Add New ${t('catalog_singular')}</h4>
+      <p class="admin-add-desc">A ${t('catalog_singular')} groups named options (e.g. order types) that record fields can link to.</p>
+      <div class="admin-add-form">
+      <div class="form-group"><input type="text" id="new-catalog-name" placeholder="${t('catalog_singular')} name e.g. Order Types"></div>
+      <button id="add-catalog-btn" class="btn btn-primary btn-sm">Add</button>
+      </div>
+    </div>`;
+    el.innerHTML = html;
+
+    const inlineRename = (nameEl, save) => {
+      const current = nameEl.textContent;
+      nameEl.innerHTML = `<input type="text" class="edit-name-inline" value="${this.esc(current)}" style="padding:4px 8px;border:1px solid var(--border);border-radius:4px;font-size:14px;width:220px;">`;
+      const input = nameEl.querySelector('.edit-name-inline');
+      input.focus();
+      input.select();
+      const finish = async () => {
+        const name = input.value.trim();
+        if (!name || name === current) { this.renderAdminCatalogs(el); return; }
+        try { await save(name); this.toast('Updated', 'success'); this.renderAdminCatalogs(el); }
+        catch (e) { this.toast(e.message, 'error'); }
+      };
+      input.addEventListener('blur', finish);
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') input.blur();
+        if (e.key === 'Escape') this.renderAdminCatalogs(el);
+      });
+    };
+
+    el.querySelector('#add-catalog-btn').addEventListener('click', async () => {
+      const name = el.querySelector('#new-catalog-name').value.trim();
+      if (!name) return;
+      try {
+        await API.createCatalog({ name });
+        this.toast(`${t('catalog_singular')} added`, 'success');
+        await this.refreshCatalogs();
+        this.renderAdminCatalogs(el);
+      } catch (e) { this.toast(e.message, 'error'); }
+    });
+
+    el.querySelectorAll('.add-option').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const catId = btn.dataset.catalogId;
+        const input = btn.closest('.catalog-add-option').querySelector('.new-option-name');
+        const name = input.value.trim();
+        if (!name) return;
+        input.value = '';
+        try {
+          await API.createCatalogOption(catId, { name });
+          this.toast('Option added', 'success');
+          await this.refreshCatalogs();
+          [this.entityTypes] = [await API.getEntityTypes()];
+          this.renderAdminCatalogs(el);
+        } catch (e) { this.toast(e.message, 'error'); }
+      });
+    });
+
+    el.querySelectorAll('.catalog-header .edit').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nameEl = btn.closest('.admin-item').querySelector('.catalog-name');
+        inlineRename(nameEl, (name) => API.updateCatalog(btn.dataset.id, { name }));
+      });
+    });
+
+    el.querySelectorAll('.catalog-header .delete').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const cat = this.catalogs.find(c => String(c.id) === btn.dataset.id);
+        if (!cat) return;
+        const extra = cat.field_count ? ` Note: it is used by ${cat.field_count} field(s) and deleting it will leave those fields without options.` : '';
+        if (!await this.confirm(`Delete ${t('catalog_singular')} "${cat.name}" and all of its options?${extra}`, { okText: 'Delete', okClass: 'btn-danger' })) return;
+        try {
+          await API.deleteCatalog(btn.dataset.id);
+          this.toast('Deleted', 'success');
+          await this.refreshCatalogs();
+          this.renderAdminCatalogs(el);
+        } catch (e) { this.toast(e.message, 'error'); }
+      });
+    });
+
+    el.querySelectorAll('.catalog-header .toggle-switch').forEach(toggle => {
+      toggle.addEventListener('click', async () => {
+        const id = toggle.dataset.id;
+        const becomingActive = !toggle.classList.contains('active');
+        try {
+          await API.updateCatalog(id, { is_active: becomingActive ? 1 : 0 });
+          this.toast('Updated', 'success');
+          await this.refreshCatalogs();
+          this.renderAdminCatalogs(el);
+        } catch (e) { this.toast(e.message, 'error'); }
+      });
+    });
+
+    el.querySelectorAll('.catalog-option .option-remove').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const id = btn.closest('.catalog-option').dataset.optionId;
+        if (!await this.confirm('Remove this option?', { okText: 'Remove', okClass: 'btn-danger' })) return;
+        try {
+          await API.deleteCatalogOption(id);
+          this.toast('Removed', 'success');
+          await this.refreshCatalogs();
+          this.renderAdminCatalogs(el);
+        } catch (e) { this.toast(e.message, 'error'); }
+      });
+    });
+
+    el.querySelectorAll('.catalog-option .option-toggle').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const option = btn.closest('.catalog-option');
+        const id = option.dataset.optionId;
+        const isActive = option.querySelector('.option-toggle').textContent.trim() === 'Inactive' ? 1 : 0;
+        try {
+          await API.updateCatalogOption(id, { is_active: isActive });
+          this.toast('Updated', 'success');
+          await this.refreshCatalogs();
+          this.renderAdminCatalogs(el);
+        } catch (e) { this.toast(e.message, 'error'); }
+      });
+    });
+
+    el.querySelectorAll('.catalog-option .option-sp-type').forEach(cb => {
+      cb.addEventListener('change', async () => {
+        const option = cb.closest('.catalog-option');
+        const id = option.dataset.optionId;
+        const sponsorTypes = Array.from(option.querySelectorAll('.option-sp-type'))
+          .filter(i => i.checked).map(i => parseInt(i.dataset.spType));
+        try {
+          await API.updateCatalogOption(id, { sponsor_types: sponsorTypes });
+          this.toast('Updated', 'success');
+          await this.refreshCatalogs();
+        } catch (e) { this.toast(e.message, 'error'); this.renderAdminCatalogs(el); }
+      });
+    });
+
+    const list = el.querySelector('#catalogs-admin-list');
+    if (list && typeof Sortable !== 'undefined') {
+      Sortable.create(list, {
+        animation: 150,
+        handle: '.catalog-name',
+        ghostClass: 'sortable-ghost',
+        onEnd: async () => {
+          const order = Array.from(list.querySelectorAll('.catalog-item')).map(i => i.dataset.catalogId);
+          try { await API.reorderCatalogs(order); await this.refreshCatalogs(); } catch (e) { this.toast(e.message, 'error'); }
+        },
+      });
+      list.querySelectorAll('.catalog-options').forEach(optionsEl => {
+        Sortable.create(optionsEl, {
+          animation: 150,
+          handle: '.catalog-option-name',
+          ghostClass: 'sortable-ghost',
+          onEnd: async () => {
+            const catId = optionsEl.closest('.catalog-item').dataset.catalogId;
+            const order = Array.from(optionsEl.querySelectorAll('.catalog-option')).map(i => i.dataset.optionId);
+            try { await API.reorderCatalogOptions(catId, order); await this.refreshCatalogs(); } catch (e) { this.toast(e.message, 'error'); }
+          },
+        });
+      });
+    }
+  },
+
+  async renderAdminTrackKinds(el) {
+    let kinds;
+    try { kinds = await API.getTrackKinds(); } catch (e) { el.innerHTML = '<p>Failed to load.</p>'; return; }
+    this.trackKinds = kinds;
+
+    let html = '<div class="admin-list" id="track-kinds-admin-list">';
+    for (const k of kinds) {
+      const fieldSummary = (k.fields || []).map(f => f.label).join(', ');
+      html += `
+        <div class="track-kind-item" data-track-kind-id="${k.id}">
+          <div class="admin-item">
+            <span class="item-name track-kind-name">${this.esc(k.name_singular)}<small class="entity-type-plural">${this.esc(k.name_plural)}</small></span>
+            <span class="entity-type-badge${k.link_to_project == 1 ? ' entity-type-tracks-both' : ''}">${k.link_to_project == 1 ? `Links to ${t('project_singular')}` : `No ${t('project_singular')} link`}</span>
+            <span class="entity-type-summary">${k.record_count} record${k.record_count === 1 ? '' : 's'} · ${k.entity_type_count} type${k.entity_type_count === 1 ? '' : 's'}</span>
+            <span class="track-kind-fields">${fieldSummary ? this.esc(fieldSummary) : '<em>no fields</em>'}</span>
+            <label class="toggle-switch${k.is_active == 1 ? ' active' : ''}" data-id="${k.id}">
+              <span class="toggle-slider"></span>
+              <span class="toggle-label">${k.is_active == 1 ? 'Active' : 'Inactive'}</span>
+            </label>
+            <div class="item-actions">
+              <button class="edit" data-id="${k.id}">Edit</button>
+              <button class="delete" data-id="${k.id}">Delete</button>
+            </div>
+          </div>
+          <div class="track-kind-edit-body" style="display:none"></div>
+        </div>`;
+    }
+    html += '</div>';
+    html += `
+    <div class="admin-add-section">
+      <h4 class="admin-add-title">Add New ${t('track_kind_singular')}</h4>
+      <p class="admin-add-desc">Create a ${t('track_kind_singular')} (e.g. orders, articles) that ${t('entity_type_plural')} can then assign to their entities.</p>
+      <div class="admin-add-form">
+        <div class="form-group">
+          <label>Name (singular)</label>
+          <input type="text" id="new-track-kind-name" placeholder="e.g. Order">
+        </div>
+        <div class="form-group">
+          <label>Name (plural)</label>
+          <input type="text" id="new-track-kind-plural" placeholder="e.g. Orders">
+        </div>
+        <button id="add-track-kind-btn" class="btn btn-primary btn-sm">Add</button>
+      </div>
+      <div class="admin-add-options">
+        <label class="order-type-check"><input type="checkbox" id="new-track-kind-link"> ${`Linked to ${t('project_plural')}`}</label>
+        <p class="admin-add-hint">Each record points to one ${t('project_singular')} and unlocks the "Auto-fill from ${t('project_singular')}" field option, plus a ${t('project_singular')} column on records.</p>
+      </div>
+    </div>`;
+    el.innerHTML = html;
+
+    el.querySelector('#add-track-kind-btn').addEventListener('click', async () => {
+      const name = el.querySelector('#new-track-kind-name').value.trim();
+      if (!name) { this.toast('Name is required', 'error'); return; }
+      const plural = el.querySelector('#new-track-kind-plural').value.trim();
+      const link = el.querySelector('#new-track-kind-link').checked ? 1 : 0;
+      try {
+        await API.createTrackKind({ name_singular: name, name_plural: plural || name + 's', link_to_project: link });
+        this.toast(`${t('track_kind_singular')} added`, 'success');
+        await this.refreshTrackKinds();
+        this.renderAdminTrackKinds(el);
+      } catch (e) { this.toast(e.message, 'error'); }
+    });
+
+    el.querySelectorAll('.track-kind-item .edit').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const item = btn.closest('.track-kind-item');
+        const body = item.querySelector('.track-kind-edit-body');
+        const kind = kinds.find(x => String(x.id) === btn.dataset.id);
+        if (!kind) return;
+        const isOpen = body.style.display !== 'none';
+        body.style.display = isOpen ? 'none' : '';
+        if (!isOpen) {
+          body.innerHTML = this.trackKindEditFormHtml(kind);
+          this.bindTrackKindEditEvents(el, item, kind);
+        }
+      });
+    });
+
+    el.querySelectorAll('.track-kind-item .delete').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const kind = kinds.find(x => String(x.id) === btn.dataset.id);
+        if (!kind) return;
+        if (!await this.confirm(`Delete ${t('track_kind_singular')} "${kind.name_singular}"? This will permanently delete its ${kind.record_count} record(s) and unlink it from ${t('entity_type_plural')}.`, { okText: 'Delete', okClass: 'btn-danger' })) return;
+        try {
+          await API.deleteTrackKind(btn.dataset.id);
+          this.toast('Deleted', 'success');
+          await this.refreshTrackKinds();
+          this.entityTypes = await API.getEntityTypes();
+          this.renderAdminTrackKinds(el);
+        } catch (e) { this.toast(e.message, 'error'); }
+      });
+    });
+
+    el.querySelectorAll('.track-kind-item .toggle-switch').forEach(toggle => {
+      toggle.addEventListener('click', async () => {
+        const id = toggle.dataset.id;
+        const becomingActive = !toggle.classList.contains('active');
+        try {
+          await API.updateTrackKind(id, { is_active: becomingActive ? 1 : 0 });
+          this.toast('Updated', 'success');
+          await this.refreshTrackKinds();
+          this.renderAdminTrackKinds(el);
+        } catch (e) { this.toast(e.message, 'error'); }
+      });
+    });
+
+    const list = el.querySelector('#track-kinds-admin-list');
+    if (list && typeof Sortable !== 'undefined') {
+      Sortable.create(list, {
+        animation: 150,
+        handle: '.track-kind-name',
+        ghostClass: 'sortable-ghost',
+        onEnd: async () => {
+          const order = Array.from(list.querySelectorAll('.track-kind-item')).map(i => i.dataset.trackKindId);
+          try { await API.reorderTrackKinds(order); await this.refreshTrackKinds(); } catch (e) { this.toast(e.message, 'error'); }
+        },
+      });
+    }
+  },
+
+  trackKindEditFormHtml(kind) {
+    const fields = kind.fields || [];
+    const fieldOptions = (f) => {
+      if (f.field_type !== 'select') return '';
+      const opts = Array.isArray(f.options) ? f.options.join('\n') : (typeof f.options === 'string' && f.options.startsWith('[') ? (() => { try { return JSON.parse(f.options).join('\n'); } catch (e) { return f.options; } })() : (typeof f.options === 'string' ? f.options : ''));
+      return `<div class="form-group tk-field-options"><label>Options (one per line)</label><textarea class="tk-field-options-input" rows="3">${this.esc(opts)}</textarea></div>`;
+    };
+    const catalogSel = (f) => {
+      if (f.field_type !== 'catalog') return '';
+      const cats = (this.catalogs || []).filter(c => c.is_active == 1)
+        .map(c => `<option value="${c.id}"${String(c.id) === String(f.catalog_id) ? ' selected' : ''}>${this.esc(c.name)}</option>`).join('');
+      return `<div class="form-group tk-field-catalog"><label>${t('catalog_singular')}</label><select class="tk-field-catalog-input">${cats}</select></div>`;
+    };
+    const syncSel = (f) => {
+      if (kind.link_to_project != 1) return '';
+      const vals = [['', 'Not synced'], ['project_title', `${t('project_singular')} title`], ['project_notes', `${t('project_singular')} notes`], ['project_publish_date', 'Planned publish date']];
+      const opts = vals.map(([v, l]) => `<option value="${v}"${(f.sync_from || '') === v ? ' selected' : ''}>${l}</option>`).join('');
+      return `<div class="form-group tk-field-sync"><label>Auto-fill from ${t('project_singular')}</label><select class="tk-field-sync-input">${opts}</select></div>`;
+    };
+    return `
+      <div class="track-kind-edit-form">
+        <div class="form-row">
+          <div class="form-group"><label>Name (singular)</label><input type="text" class="tk-name" value="${this.esc(kind.name_singular)}"></div>
+          <div class="form-group"><label>Name (plural)</label><input type="text" class="tk-plural" value="${this.esc(kind.name_plural)}"></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label class="order-type-check"><input type="checkbox" class="tk-link"${kind.link_to_project == 1 ? ' checked' : ''}> ${`Linked to ${t('project_plural')}`}</label></div>
+          <div class="form-group"><label class="order-type-check"><input type="checkbox" class="tk-active"${kind.is_active == 1 ? ' checked' : ''}> Active</label></div>
+        </div>
+        <div class="form-group">
+          <label>Fields</label>
+          <p class="form-section-desc">Shown as columns on every record of this kind. "Auto-fill from ${t('project_singular')}" keeps the value in sync with the linked ${t('project_singular')}.</p>
+          <div class="tk-field-rows">
+            ${fields.map(f => `
+              <div class="tk-field-row" data-field-id="${f.id}">
+                <input type="text" class="tk-field-label" placeholder="Field label" value="${this.esc(f.label)}">
+                <select class="tk-field-type">
+                  ${['text','date','textarea','url','number','select','catalog'].map(t => `<option value="${t}"${f.field_type === t ? ' selected' : ''}>${t}</option>`).join('')}
+                </select>
+                <button type="button" class="row-remove tk-field-remove">&times;</button>
+                <div class="tk-field-extras">${fieldOptions(f)}${catalogSel(f)}${syncSel(f)}</div>
+              </div>`).join('')}
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm tk-field-add">+ Add Field</button>
+        </div>
+        <div class="admin-item-actions">
+          <button type="button" class="btn btn-primary btn-sm track-kind-save">Save</button>
+          <button type="button" class="btn btn-ghost btn-sm track-kind-cancel">Cancel</button>
+        </div>
+      </div>`;
+  },
+
+  bindTrackKindEditEvents(el, item, kind) {
+    const body = item.querySelector('.track-kind-edit-body');
+    if (!body) return;
+
+    const renderFieldExtras = (row) => {
+      const extras = row.querySelector('.tk-field-extras');
+      const type = row.querySelector('.tk-field-type').value;
+      extras.innerHTML = '';
+      if (type === 'select') {
+        extras.innerHTML = '<div class="form-group tk-field-options"><label>Options (one per line)</label><textarea class="tk-field-options-input" rows="3"></textarea></div>';
+      } else if (type === 'catalog') {
+        const cats = (this.catalogs || []).filter(c => c.is_active == 1)
+          .map(c => `<option value="${c.id}">${this.esc(c.name)}</option>`).join('');
+        extras.innerHTML = `<div class="form-group tk-field-catalog"><label>${t('catalog_singular')}</label><select class="tk-field-catalog-input">${cats}</select></div>`;
+      } else if (type === 'text' && body.querySelector('.tk-link')?.checked) {
+        const vals = [['', 'Not synced'], ['project_title', `${t('project_singular')} title`], ['project_notes', `${t('project_singular')} notes`], ['project_publish_date', 'Planned publish date']];
+        const opts = vals.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+        extras.innerHTML = `<div class="form-group tk-field-sync"><label>Auto-fill from ${t('project_singular')}</label><select class="tk-field-sync-input">${opts}</select></div>`;
+      }
+    };
+
+    const addFieldRow = () => {
+      const rows = body.querySelector('.tk-field-rows');
+      if (!rows) return;
+      const div = document.createElement('div');
+      div.className = 'tk-field-row';
+      div.innerHTML = '<input type="text" class="tk-field-label" placeholder="Field label"><select class="tk-field-type"><option value="text">text</option><option value="date">date</option><option value="textarea">textarea</option><option value="url">url</option><option value="number">number</option><option value="select">select</option><option value="catalog">catalog</option></select><button type="button" class="row-remove tk-field-remove">&times;</button><div class="tk-field-extras"></div>';
+      rows.appendChild(div);
+      return div;
+    };
+
+    body.querySelector('.tk-field-add').addEventListener('click', addFieldRow);
+    body.addEventListener('click', (e) => {
+      const remove = e.target.closest('.tk-field-remove');
+      if (remove) remove.closest('.tk-field-row').remove();
+    });
+    body.addEventListener('change', (e) => {
+      const typeSel = e.target.closest('.tk-field-type');
+      if (typeSel) renderFieldExtras(typeSel.closest('.tk-field-row'));
+    });
+
+    const cancelBtn = body.querySelector('.track-kind-cancel');
+    if (cancelBtn) cancelBtn.addEventListener('click', () => {
+      body.style.display = 'none';
+      body.innerHTML = '';
+    });
+
+    const saveBtn = body.querySelector('.track-kind-save');
+    if (!saveBtn) return;
+    saveBtn.addEventListener('click', async () => {
+      const name = body.querySelector('.tk-name').value.trim();
+      if (!name) { this.toast('Name is required', 'error'); return; }
+      const plural = body.querySelector('.tk-plural').value.trim();
+      const link = body.querySelector('.tk-link').checked ? 1 : 0;
+      const isActive = body.querySelector('.tk-active').checked ? 1 : 0;
+      const fields = [];
+      const seenLabels = new Set();
+      body.querySelectorAll('.tk-field-row').forEach(row => {
+        const label = row.querySelector('.tk-field-label').value.trim();
+        if (!label || seenLabels.has(label)) return;
+        seenLabels.add(label);
+        const type = row.querySelector('.tk-field-type').value;
+        const f = { label, field_type: type };
+        if (row.dataset.fieldId) f.id = parseInt(row.dataset.fieldId);
+        if (type === 'catalog') f.catalog_id = parseInt(row.querySelector('.tk-field-catalog-input').value) || null;
+        if (type === 'select') {
+          const options = row.querySelector('.tk-field-options-input').value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+          f.options = options;
+        }
+        const syncSel = row.querySelector('.tk-field-sync-input');
+        if (syncSel && syncSel.value) f.sync_from = syncSel.value;
+        fields.push(f);
+      });
+      try {
+        await API.updateTrackKind(kind.id, { name_singular: name, name_plural: plural || name, link_to_project: link, is_active: isActive, fields });
+        this.toast(`${t('track_kind_singular')} updated`, 'success');
+        await this.refreshTrackKinds();
+        this.entityTypes = await API.getEntityTypes();
+        this.renderAdminTrackKinds(el);
+      } catch (e) { this.toast(e.message, 'error'); }
+    });
+  },
+
+  async renderAdminEntityTypes(el) {
+    let types;
+    try { types = await API.getEntityTypes(); } catch (e) { el.innerHTML = '<p>Failed to load.</p>'; return; }
+
+    let html = '<div class="admin-list" id="entity-types-admin-list">' +
+      types.map(et => {
+        const feeChips = (et.fees || []).map(f =>
+          `<span class="entity-fee-chip">${this.esc(f.name)}</span>`).join('');
+        const kindNames = (et.track_kinds || []).map(k => k.name_plural).join(', ');
+        return `
+        <div class="entity-type-item" data-entity-type-id="${et.id}">
+          <div class="admin-item entity-type-admin-item" data-entity-type-id="${et.id}">
+            <span class="item-name entity-type-name">${this.esc(et.name)}<small class="entity-type-plural">${this.esc(et.name_plural)}</small></span>
+            <span class="entity-type-badge entity-type-category-${et.category}">${et.category === 'fee' ? 'Fee Paying' : 'General'}</span>
+            <span class="entity-type-badge entity-type-kinds">${kindNames ? this.esc(kindNames) : 'No kinds'}</span>
+            <span class="entity-type-summary">${et.entity_count} entities</span>
+            ${feeChips ? `<div class="entity-type-fees">${feeChips}</div>` : ''}
+            <label class="toggle-switch${et.is_active == 1 ? ' active' : ''}" data-id="${et.id}">
+              <span class="toggle-slider"></span>
+              <span class="toggle-label">${et.is_active == 1 ? 'Active' : 'Inactive'}</span>
+            </label>
+            <div class="item-actions">
+              <button class="edit" data-id="${et.id}">Edit</button>
+              <button class="delete" data-id="${et.id}">Delete</button>
+            </div>
+          </div>
+          <div class="entity-type-edit-body" style="display:none"></div>
+        </div>`;
+      }).join('') + '</div>';
+
+    const kindChecks = (this.trackKinds || []).map(k =>
+      `<label class="order-type-check"><input type="checkbox" class="new-entity-kind-cb" data-kind-id="${k.id}"> ${this.esc(k.name_singular)} (${this.esc(k.name_plural)})</label>`
+    ).join('') || `<p class="form-section-desc">No ${t('track_kind_plural')} defined yet.</p>`;
+
+    html += `<div class="admin-add-section">
+      <h4 class="admin-add-title">Add New ${t('entity_type_singular')}</h4>
+      <p class="admin-add-desc">Define a ${t('entity_type_singular')} that records belong to (e.g. Sponsor) and choose which ${t('track_kind_plural')} it can use.</p>
+      <div class="admin-add-form">
+      <div class="form-group"><input type="text" id="new-entity-type-name" placeholder="Name (singular) e.g. Sponsor"></div>
+      <div class="form-group"><input type="text" id="new-entity-type-plural" placeholder="Name (plural) e.g. Sponsors"></div>
+      <div class="form-row">
+        <div class="form-group">
+          <select id="new-entity-type-category">
+            <option value="fee">Fee Paying (shows price fields)</option>
+            <option value="general" selected>General</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label>${t('track_kind_plural')}</label>
+        <p class="form-section-desc">Which ${t('track_kind_plural')} entities of this ${t('entity_type_singular')} can have.</p>
+        <div class="entity-kind-checks">${kindChecks}</div>
+      </div>
+      <button id="add-entity-type-btn" class="btn btn-primary btn-sm">Add</button>
+      </div>
+    </div>`;
+    el.innerHTML = html;
+
+    el.querySelector('#add-entity-type-btn').addEventListener('click', async () => {
+      const name = el.querySelector('#new-entity-type-name').value.trim();
+      if (!name) { this.toast('Name is required', 'error'); return; }
+      const plural = el.querySelector('#new-entity-type-plural').value.trim();
+      const category = el.querySelector('#new-entity-type-category').value;
+      const kindIds = Array.from(el.querySelectorAll('.new-entity-kind-cb:checked')).map(cb => parseInt(cb.dataset.kindId));
+      try {
+        await API.createEntityType({ name, name_plural: plural || name + 's', category, track_kind_ids: kindIds });
+        this.toast(`${t('entity_type_singular')} added`, 'success');
+        this.entityTypes = await API.getEntityTypes();
+        this.renderSponsorPickerTypeTabs();
+        this.renderAdminEntityTypes(el);
+      } catch (e) { this.toast(e.message, 'error'); }
+    });
+
+    el.querySelectorAll('.entity-type-admin-item .edit').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const item = btn.closest('.entity-type-item');
+        const body = item.querySelector('.entity-type-edit-body');
+        const et = types.find(x => x.id == btn.dataset.id);
+        if (!et) return;
+        const isOpen = body.style.display !== 'none';
+        body.style.display = isOpen ? 'none' : '';
+        if (!isOpen) {
+          body.innerHTML = this.entityTypeEditFormHtml(et);
+          this.bindEntityTypeEditEvents(el, item, et);
+        }
+      });
+    });
+
+    el.querySelectorAll('.entity-type-admin-item .delete').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const et = types.find(x => x.id == btn.dataset.id);
+        if (!et) return;
+        await this.deleteEntityTypeFlow(et, types, el);
+      });
+    });
+
+    el.querySelectorAll('.entity-type-admin-item .toggle-switch').forEach(toggle => {
+      toggle.addEventListener('click', async () => {
+        const id = toggle.dataset.id;
+        const becomingActive = !toggle.classList.contains('active');
+        try {
+          await API.updateEntityType(id, { is_active: becomingActive ? 1 : 0 });
+          this.toast('Updated', 'success');
+          this.entityTypes = await API.getEntityTypes();
+          this.renderSponsorPickerTypeTabs();
+          this.renderAdminEntityTypes(el);
+          SponsorsView.type = this.resolveSponsorType(SponsorsView.type);
+          await SponsorsView.load();
+        } catch (e) { this.toast(e.message, 'error'); }
+      });
+    });
+  },
+
+  entityTypeEditFormHtml(et) {
+    return `
+      <div class="entity-type-edit-form">
+        <div class="form-row">
+          <div class="form-group"><label>Name</label><input type="text" class="et-name" value="${this.esc(et.name)}"></div>
+          <div class="form-group"><label>Name (plural)</label><input type="text" class="et-plural" value="${this.esc(et.name_plural)}"></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label>Category</label>
+            <select class="et-category">
+              <option value="fee"${et.category === 'fee' ? ' selected' : ''}>Fee Paying (shows price fields)</option>
+              <option value="general"${et.category === 'general' ? ' selected' : ''}>General</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label>${t('track_kind_plural')}</label>
+          <p class="form-section-desc">Which ${t('track_kind_plural')} entities of this ${t('entity_type_singular')} can have. Unchecking a ${t('track_kind_singular')} keeps existing records but they will no longer be editable here.</p>
+          <div class="entity-kind-checks">
+            ${(this.trackKinds || []).map(k =>
+              `<label class="order-type-check"><input type="checkbox" class="et-kind-cb" data-kind-id="${k.id}"${(et.track_kinds || []).map(x => String(x.id)).includes(String(k.id)) ? ' checked' : ''}> ${this.esc(k.name_singular)} (${this.esc(k.name_plural)})</label>`
+            ).join('') || `<p class="form-section-desc">No ${t('track_kind_plural')} defined yet.</p>`}
+          </div>
+        </div>
+        <div class="form-group"><label class="entity-type-checkbox"><input type="checkbox" class="et-active"${et.is_active == 1 ? ' checked' : ''}> Active</label></div>
+        <div class="form-group entity-type-fee-editor" ${et.category === 'fee' ? '' : 'style="display:none"'}>
+          <label>Fee Fields</label>
+          <p class="form-section-desc">Price fields shown on each entity. Set a default to pre-fill new sponsors (can be changed per sponsor).</p>
+          <div class="entity-fee-rows">
+            ${(et.fees || []).map(f => `<div class="entity-fee-row" data-fee-id="${f.id}"><input type="text" class="entity-fee-name" placeholder="Fee name e.g. Article Price" value="${this.esc(f.name)}"><input type="text" class="entity-fee-default" placeholder="Default price" value="${this.esc(f.default_value || '')}"><button type="button" class="row-remove entity-fee-remove">&times;</button></div>`).join('')}
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm entity-fee-add">+ Add Field</button>
+        </div>
+        <div class="admin-item-actions">
+          <button type="button" class="btn btn-primary btn-sm entity-type-save">Save</button>
+          <button type="button" class="btn btn-ghost btn-sm entity-type-cancel">Cancel</button>
+        </div>
+      </div>`;
+  },
+
+  bindEntityTypeEditEvents(el, item, et) {
+    const body = item.querySelector('.entity-type-edit-body');
+    if (!body) return;
+
+    const addFeeRow = () => {
+      const rows = body.querySelector('.entity-fee-rows');
+      if (!rows) return;
+      const div = document.createElement('div');
+      div.className = 'entity-fee-row';
+      div.innerHTML = '<input type="text" class="entity-fee-name" placeholder="Fee name e.g. Article Price"><input type="text" class="entity-fee-default" placeholder="Default price"><button type="button" class="row-remove entity-fee-remove">&times;</button>';
+      rows.appendChild(div);
+    };
+
+    const feeAdd = body.querySelector('.entity-fee-add');
+    if (feeAdd) feeAdd.addEventListener('click', addFeeRow);
+    body.querySelectorAll('.entity-fee-remove').forEach(btn => {
+      btn.addEventListener('click', e => e.target.closest('.entity-fee-row').remove());
+    });
+
+    const catSelect = body.querySelector('.et-category');
+    if (catSelect) catSelect.addEventListener('change', e => {
+      const feeEditor = body.querySelector('.entity-type-fee-editor');
+      if (feeEditor) feeEditor.style.display = e.target.value === 'fee' ? '' : 'none';
+    });
+
+    const cancelBtn = body.querySelector('.entity-type-cancel');
+    if (cancelBtn) cancelBtn.addEventListener('click', () => {
+      body.style.display = 'none';
+      body.innerHTML = '';
+    });
+
+    const saveBtn = body.querySelector('.entity-type-save');
+    if (!saveBtn) return;
+    saveBtn.addEventListener('click', async () => {
+      const name = body.querySelector('.et-name').value.trim();
+      if (!name) { this.toast('Name is required', 'error'); return; }
+      const plural = body.querySelector('.et-plural').value.trim();
+      const category = body.querySelector('.et-category').value;
+      const trackKindIds = Array.from(body.querySelectorAll('.et-kind-cb:checked')).map(cb => parseInt(cb.dataset.kindId));
+      const isActive = body.querySelector('.et-active').checked ? 1 : 0;
+      const feeMap = {};
+      body.querySelectorAll('.entity-fee-row').forEach(r => {
+        const name = r.querySelector('.entity-fee-name').value.trim();
+        if (!name || feeMap[name]) return;
+        const item = { name };
+        if (r.dataset.feeId) item.id = parseInt(r.dataset.feeId);
+        const defaultVal = r.querySelector('.entity-fee-default').value.trim();
+        if (defaultVal) item.default_value = defaultVal;
+        feeMap[name] = item;
+      });
+      const fees = Object.values(feeMap);
+      try {
+        await API.updateEntityType(et.id, { name, name_plural: plural || name, category, track_kind_ids: trackKindIds, is_active: isActive, fees });
+        this.toast(`${t('entity_type_singular')} updated`, 'success');
+        this.entityTypes = await API.getEntityTypes();
+        this.renderSponsorPickerTypeTabs();
+        this.renderAdminEntityTypes(el);
+        SponsorsView.type = this.resolveSponsorType(SponsorsView.type);
+        await SponsorsView.load();
+      } catch (e) { this.toast(e.message, 'error'); }
+    });
+  },
+
+  async deleteEntityTypeFlow(et, types, el) {
+    const otherActive = types.filter(x => x.is_active == 1 && x.id != et.id);
+    if (!et.entity_count) {
+      if (!await this.confirm(`Delete ${t('entity_type_singular')} "${et.name}"? Its fee fields (if any) will also be removed.`, { title: 'Delete ' + et.name + '?', okText: 'Delete', okClass: 'btn-danger' })) return;
+      await this.runDeleteEntityType(et, null, false, el);
+      return;
+    }
+    const choices = [];
+    if (otherActive.length) {
+      for (const o of otherActive) {
+        const note = o.category === 'general' ? ' (fee values will be cleared)' : '';
+        choices.push({ value: 'move:' + o.id, label: `Move ${et.entity_count} ${et.name_plural} to ${o.name}${note}` });
+      }
+    }
+    choices.push({ value: 'delete-records', label: `Delete all ${et.entity_count} ${et.name_plural} and their contacts, kind records and notes` });
+    const choice = await this.confirm({
+      title: 'Delete "' + et.name + '"?',
+      message: () => `<p>${et.entity_count} ${et.name_plural} are assigned to this type. Choose what to do with them — then the type itself is deleted.</p>`,
+      choices,
+      okText: 'Delete',
+      okClass: 'btn-danger',
+    });
+    if (!choice) return;
+    if (choice === 'delete-records') {
+      await this.runDeleteEntityType(et, null, true, el);
+    } else if (choice.indexOf('move:') === 0) {
+      await this.runDeleteEntityType(et, choice.slice(5), false, el);
+    }
+  },
+
+  async runDeleteEntityType(et, moveTo, deleteRecords, el) {
+    try {
+      if (moveTo) await API.deleteEntityType(et.id, moveTo);
+      else if (deleteRecords) await API.deleteEntityTypeRecords(et.id);
+      else await API.deleteEntityType(et.id);
+      this.toast('Deleted', 'success');
+      this.entityTypes = await API.getEntityTypes();
+      this.renderSponsorPickerTypeTabs();
+      this.renderAdminEntityTypes(el);
+      SponsorsView.type = this.resolveSponsorType(SponsorsView.type);
+      await SponsorsView.load();
+    } catch (e) { this.toast(e.message, 'error'); }
+  },
+
+  buildSponsorStatusMap() {
+    this._sponsorStatusMap = {};
+    for (const s of (this.sponsorStatuses || [])) {
+      this._sponsorStatusMap[s.slug] = s.color || null;
+    }
+  },
+
+  sponsorStatusColor(slug) {
+    return this._sponsorStatusMap && this._sponsorStatusMap[slug] || null;
+  },
+
+  contrastText(hex) {
+    if (!hex || hex.length < 7) return '#111827';
+    const r = parseInt(hex.slice(1, 3), 16) / 255;
+    const g = parseInt(hex.slice(3, 5), 16) / 255;
+    const b = parseInt(hex.slice(5, 7), 16) / 255;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    return lum > 0.35 ? '#111827' : '#ffffff';
   },
 
   async _refreshStatusData() {
-    [this.statuses, this.typeStatuses] = await Promise.all([
-      API.getStatuses(), API.getTypeStatuses()
+    [this.statuses, this.typeStatuses, this.sponsorStatuses] = await Promise.all([
+      API.getStatuses(), API.getTypeStatuses(), API.getSponsorStatuses()
     ]);
+    this.buildSponsorStatusMap();
     this.typePipelines = {};
     for (const ts of this.typeStatuses) {
       if (!this.typePipelines[ts.type_id]) this.typePipelines[ts.type_id] = [];
-      this.typePipelines[ts.type_id].push({ id: ts.status_id, name: ts.status_name, sort_order: ts.sort_order });
+      this.typePipelines[ts.type_id].push({ id: ts.status_id, name: ts.status_name, color: ts.status_color, sort_order: ts.sort_order });
     }
     for (const typeId in this.typePipelines) {
       this.typePipelines[typeId].sort((a, b) => a.sort_order - b.sort_order);
@@ -1806,6 +2757,7 @@ const APP = {
               <span class="type-name-text">${this.esc(type.name)}</span>
             </span>
           </span>
+          <input type="color" class="type-color-picker" data-id="${type.id}" value="${type.color || '#6b7280'}">
           <label class="toggle-switch${type.is_active == 1 ? ' active' : ''}" data-id="${type.id}">
             <span class="toggle-slider"></span>
             <span class="toggle-label">${type.is_active == 1 ? 'Active' : 'Inactive'}</span>
@@ -1863,6 +2815,18 @@ const APP = {
         const isOpen = sub.style.display !== 'none';
         sub.style.display = isOpen ? 'none' : '';
         icon.textContent = isOpen ? '▶' : '▼';
+      });
+    });
+
+    // Color picker
+    el.querySelectorAll('.type-color-picker').forEach(picker => {
+      picker.addEventListener('change', async () => {
+        const id = picker.dataset.id;
+        try {
+          await API.updateType(id, { color: picker.value });
+          this.toast('Color updated', 'success');
+          this.types = await API.getTypes();
+        } catch (e) { this.toast(e.message, 'error'); }
       });
     });
 
@@ -2185,19 +3149,23 @@ const APP = {
       { key: 'status_plural', label: 'Status (plural)' },
       { key: 'stage_singular', label: 'Stage (singular)' },
       { key: 'stage_plural', label: 'Stage (plural)' },
+      { type: 'section', label: 'Track Kinds & Catalogs' },
+      { key: 'track_kind_singular', label: 'Track Kind (singular)' },
+      { key: 'track_kind_plural', label: 'Track Kind (plural)' },
+      { key: 'catalog_singular', label: 'Catalog (singular)' },
+      { key: 'catalog_plural', label: 'Catalog (plural)' },
+      { key: 'entity_type_singular', label: 'Entity Type (singular)' },
+      { key: 'entity_type_plural', label: 'Entity Type (plural)' },
       { type: 'section', label: 'View Names' },
       { key: 'view_board', label: 'Board view' },
       { key: 'view_table', label: 'Table view' },
       { key: 'view_calendar', label: 'Calendar view' },
       { key: 'view_sponsors', label: 'Sponsors view' },
-      { type: 'section', label: 'Sponsors & Contributors' },
-      { key: 'sponsor_singular', label: 'Sponsor (singular)' },
-      { key: 'sponsor_plural', label: 'Sponsor (plural)' },
-      { key: 'contributor_singular', label: 'Contributor (singular)' },
-      { key: 'contributor_plural', label: 'Contributor (plural)' },
+      { key: 'view_archive', label: 'Archive view' },
       { type: 'section', label: 'Display & Status' },
       { key: 'hide_completed', label: 'Hide completed toggle' },
       { key: 'project_complete', label: 'Completed badge' },
+      { key: 'restore', label: 'Restore (button)' },
     ];
     let html = '<div class="terminology-form">';
     for (const f of fields) {
@@ -2417,7 +3385,7 @@ const APP = {
     const user = this.esc(entry.user_name || 'Unknown');
     const name = this.esc(entry.entity_name);
     const roleBadge = `<span class="msg-role role-${entry.user_role}">${entry.user_role}</span>`;
-    const typeLabel = { project: t('project_singular'), part: t('part_singular'), stage: t('stage_singular'), sponsor: t('sponsor_singular'), user: 'User' }[entry.entity_type] || entry.entity_type;
+    const typeLabel = { project: t('project_singular'), part: t('part_singular'), stage: t('stage_singular'), sponsor: 'Sponsor', user: 'User' }[entry.entity_type] || entry.entity_type;
 
     switch (entry.action) {
       case 'created':
@@ -2430,6 +3398,16 @@ const APP = {
         return `${user} ${roleBadge} deleted ${typeLabel} ${name}`;
       case 'completed':
         return `${user} ${roleBadge} completed ${typeLabel} ${name} on ${this.esc(entry.changes?.project || t('project_singular'))}`;
+      case 'auto-finalized': {
+        const c = (entry.changes && entry.changes.status_id) || {};
+        return `${user} ${roleBadge} auto-finalized ${typeLabel} ${name}${c.old_label !== undefined
+          ? `: Status from "${this.esc(c.old_label || '(none)')}" to "${this.esc(c.new_label || '(none)')}"`
+          : ''}`;
+      }
+      case 'archived':
+        return `${user} ${roleBadge} archived ${typeLabel} ${name}`;
+      case 'restored':
+        return `${user} ${roleBadge} restored ${typeLabel} ${name} to the status flow`;
       case 'updated': {
         const fields = Object.keys(entry.changes || {}).filter(k => k !== 'project');
         const parts = fields.map(f => {
@@ -2570,8 +3548,6 @@ const APP = {
   },
 
   isProjectCompleted(p) {
-    const published = this.getStatusBySlug('published');
-    if (published && p.status_id == published.id) return true;
     const parts = p.parts;
     if (parts && parts.length) {
       return parts.length > 0 && parts.every(part => part.planned_publish_date && this.isDatePassed(part.planned_publish_date));
@@ -2835,15 +3811,8 @@ const APP = {
       importBtn.disabled = true;
       importBtn.textContent = 'Importing...';
 
-      const closeBtn = document.getElementById('admin-modal-close');
-      const modal = document.getElementById('admin-modal');
-      const prevOnclick = modal.onclick;
-      closeBtn.disabled = true;
-      modal.onclick = null;
-
       try {
         await API.importBackup(sqlContent);
-        this.closeAdminModal();
         if (this._unreadTimer) { clearInterval(this._unreadTimer); this._unreadTimer = null; }
         await API.logout();
         this.showLogin();
@@ -2851,8 +3820,6 @@ const APP = {
         errEl.textContent = 'Backup imported successfully. Please log in with the credentials from the imported database.';
         errEl.style.color = 'var(--success)';
       } catch (e) {
-        closeBtn.disabled = false;
-        modal.onclick = prevOnclick;
         this.toast('Import failed: ' + e.message, 'error');
         importBtn.disabled = false;
         importBtn.textContent = 'Import Backup';

@@ -194,6 +194,48 @@ const CalendarView = {
     localStorage.setItem('calendar-view-month', JSON.stringify({ month: this.currentMonth, year: this.currentYear }));
   },
 
+  removeProject(projectId) {
+    document.querySelectorAll('#calendar-view [data-project-id="' + projectId + '"]').forEach(el => el.remove());
+    this._updateUnscheduled();
+  },
+
+  _updateUnscheduled() {
+    const ideaStatus = APP.statuses.find(s => s.slug === 'idea');
+    const notIdea = p => !ideaStatus || p.status_id != ideaStatus.id;
+    let count = APP.projects.filter(p => !p.planned_publish_date && notIdea(p) && (!p.parts || !p.parts.length)).length;
+    for (const p of APP.projects) {
+      if (p.parts) {
+        p.parts.forEach(part => {
+          if (notIdea(p) && !part.planned_publish_date) count++;
+        });
+      }
+    }
+    const sidebar = document.getElementById('calendar-sidebar');
+    if (!sidebar) return;
+    const heading = sidebar.querySelector('h3');
+    if (heading) heading.textContent = 'Unscheduled' + (count ? ' (' + count + ')' : '');
+    const badge = document.getElementById('sidebar-badge');
+    if (badge) {
+      if (count > 0) badge.textContent = count > 99 ? '99+' : count;
+      else badge.remove();
+    }
+    const list = sidebar.querySelector('.unscheduled-list');
+    if (!list) return;
+    const placeholder = list.querySelector('p');
+    if (count === 0) {
+      if (!placeholder) {
+        const p = document.createElement('p');
+        p.style.color = 'var(--text-secondary)';
+        p.style.fontSize = '12px';
+        p.textContent = 'No unscheduled items';
+        const dropzone = list.querySelector('.unscheduled-dropzone');
+        list.insertBefore(p, dropzone);
+      }
+    } else if (placeholder) {
+      placeholder.remove();
+    }
+  },
+
   projectHtml(p) {
     const companyColor = p.company_color || '#32cd32';
     const completed = APP.isProjectCompleted(p);
@@ -208,7 +250,7 @@ const CalendarView = {
         </span>
       </span>` : '';
     return `<div class="day-project${completed ? ' completed' : ''}" data-project-id="${p.id}" style="--company-color:${companyColor}" draggable="false">
-      <span class="project-label">${this.esc(p.title)}${completed ? ` <span class="complete-badge">${t('project_complete')}</span>` : ''}${p.sponsor_name ? ` <span class="sponsor-badge" title="${p.sponsor_type == 1 ? 'Contributor' : 'Sponsor'}">${this.esc(p.sponsor_name)}</span>` : ''}</span>
+      <span class="project-label">${this.esc(p.title)}${completed ? ` <span class="complete-badge">${t('project_complete')}</span>` : ''}${p.sponsor_name ? ` <span class="sponsor-badge" title="${p.sponsor_type_name || 'Sponsor'}">${this.esc(p.sponsor_name)}</span>` : ''}</span>
       ${actions}
     </div>`;
   },
@@ -228,7 +270,7 @@ const CalendarView = {
           <span class="tooltiptext">Edit ${t('part_plural')}</span>
         </span>
       </span>` : '';
-    return `<div class="day-project day-part${partCompleted ? ' completed' : ''}" data-part-id="${item.data.id}" style="--company-color:${companyColor}" draggable="false">
+    return `<div class="day-project day-part${partCompleted ? ' completed' : ''}" data-part-id="${item.data.id}" data-project-id="${p.id}" style="--company-color:${companyColor}" draggable="false">
       <span class="part-label">${this.esc(p.title)} — ${this.esc(item.data.title)}</span>
       ${actions}
     </div>`;

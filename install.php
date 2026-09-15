@@ -69,7 +69,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ]);
                 $pdo->exec("USE `" . str_replace('`', '', $s['name']) . "`");
                 $pdo->exec("SET FOREIGN_KEY_CHECKS = 0");
-                $tables = ['users', 'companies', 'user_companies', 'statuses', 'project_types', 'projects', 'project_parts', 'type_statuses', 'activity_log', 'messages', 'terminology', 'user_preferences', 'sponsors', 'sponsor_contacts', 'sponsor_contact_emails', 'sponsor_notes', 'sponsor_orders', 'sponsor_articles'];
+                $tables = ['users', 'companies', 'user_companies', 'statuses', 'project_types', 'projects', 'project_parts', 'type_statuses', 'activity_log', 'messages', 'terminology', 'user_preferences', 'sponsors', 'sponsor_contacts', 'sponsor_contact_emails', 'sponsor_notes', 'entity_types', 'entity_type_fees', 'sponsor_fees', 'track_kinds', 'track_kind_fields', 'entity_type_track_kinds', 'sponsor_kind_records', 'catalogs', 'catalog_options', 'catalog_option_sponsor_types'];
                 foreach ($tables as $table) {
                     $pdo->exec("DROP TABLE IF EXISTS `$table`");
                 }
@@ -316,15 +316,26 @@ function createAllTables(PDO $db): string|bool {
             `id` INT AUTO_INCREMENT PRIMARY KEY,
             `name` VARCHAR(100) NOT NULL,
             `slug` VARCHAR(100) NOT NULL,
+            `color` VARCHAR(7) DEFAULT NULL,
             `sort_order` INT DEFAULT 0,
             `is_active` TINYINT(1) DEFAULT 1,
             UNIQUE KEY `idx_statuses_slug` (`slug`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS `sponsor_statuses` (
+            `id` INT AUTO_INCREMENT PRIMARY KEY,
+            `name` VARCHAR(100) NOT NULL,
+            `slug` VARCHAR(100) NOT NULL,
+            `color` VARCHAR(7) DEFAULT NULL,
+            `sort_order` INT NOT NULL DEFAULT 0,
+            UNIQUE KEY `idx_sponsor_statuses_slug` (`slug`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
         "CREATE TABLE IF NOT EXISTS `project_types` (
             `id` INT AUTO_INCREMENT PRIMARY KEY,
             `name` VARCHAR(100) NOT NULL,
             `slug` VARCHAR(100) NOT NULL,
+            `color` VARCHAR(7) DEFAULT NULL,
             `sort_order` INT DEFAULT 0,
             `is_default` TINYINT(1) DEFAULT 0,
             `is_active` TINYINT(1) DEFAULT 1,
@@ -343,12 +354,14 @@ function createAllTables(PDO $db): string|bool {
             `created_by` INT DEFAULT NULL,
             `assigned_to` INT DEFAULT NULL,
             `sort_position` INT DEFAULT 0,
+            `archived_at` DATETIME DEFAULT NULL,
             `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
             `updated_at` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             KEY `idx_projects_company` (`company_id`),
             KEY `idx_projects_type` (`project_type_id`),
             KEY `idx_projects_status` (`status_id`),
-            KEY `idx_projects_sponsor` (`sponsor_id`)
+            KEY `idx_projects_sponsor` (`sponsor_id`),
+            KEY `idx_projects_archived` (`archived_at`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
         "CREATE TABLE IF NOT EXISTS `project_parts` (
@@ -408,16 +421,49 @@ function createAllTables(PDO $db): string|bool {
             PRIMARY KEY (`user_id`, `pref_key`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
+        "CREATE TABLE IF NOT EXISTS `entity_types` (
+            `id` INT AUTO_INCREMENT PRIMARY KEY,
+            `name` VARCHAR(100) NOT NULL,
+            `name_plural` VARCHAR(100) NOT NULL,
+            `slug` VARCHAR(100) NOT NULL,
+            `category` ENUM('fee','general') NOT NULL DEFAULT 'general',
+            `tracks` ENUM('orders','articles','both') NOT NULL DEFAULT 'articles',
+            `sort_order` INT NOT NULL DEFAULT 0,
+            `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+            UNIQUE KEY `idx_et_slug` (`slug`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS `entity_type_fees` (
+            `id` INT AUTO_INCREMENT PRIMARY KEY,
+            `entity_type_id` INT NOT NULL,
+            `name` VARCHAR(100) NOT NULL,
+            `default_value` VARCHAR(50) DEFAULT NULL,
+            `sort_order` INT NOT NULL DEFAULT 0,
+            KEY `idx_etf_type` (`entity_type_id`),
+            CONSTRAINT `fk_etf_type` FOREIGN KEY (`entity_type_id`) REFERENCES `entity_types` (`id`) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS `sponsor_fees` (
+            `id` INT AUTO_INCREMENT PRIMARY KEY,
+            `sponsor_id` INT NOT NULL,
+            `fee_type_id` INT NOT NULL,
+            `value` VARCHAR(50) DEFAULT NULL,
+            UNIQUE KEY `uq_sf_pair` (`sponsor_id`, `fee_type_id`),
+            CONSTRAINT `fk_sf_sponsor` FOREIGN KEY (`sponsor_id`) REFERENCES `sponsors` (`id`) ON DELETE CASCADE,
+            CONSTRAINT `fk_sf_fee_type` FOREIGN KEY (`fee_type_id`) REFERENCES `entity_type_fees` (`id`) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
         "CREATE TABLE IF NOT EXISTS `sponsors` (
             `id` INT AUTO_INCREMENT PRIMARY KEY,
             `name` VARCHAR(255) DEFAULT NULL,
             `type` TINYINT NOT NULL DEFAULT 0,
+            `entity_type_id` INT DEFAULT NULL,
             `blacklisted` TINYINT(1) NOT NULL DEFAULT 0,
-            `article_price` VARCHAR(50) DEFAULT NULL,
-            `link_price` VARCHAR(50) DEFAULT NULL,
             `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
             `updated_at` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-            KEY `idx_sponsors_type` (`type`)
+            KEY `idx_sponsors_type` (`type`),
+            KEY `idx_sponsors_entity_type` (`entity_type_id`),
+            CONSTRAINT `fk_sponsors_entity_type` FOREIGN KEY (`entity_type_id`) REFERENCES `entity_types` (`id`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
         "CREATE TABLE IF NOT EXISTS `sponsor_contacts` (
@@ -448,33 +494,85 @@ function createAllTables(PDO $db): string|bool {
             CONSTRAINT `fk_sn_sponsor` FOREIGN KEY (`sponsor_id`) REFERENCES `sponsors` (`id`) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
-        "CREATE TABLE IF NOT EXISTS `sponsor_orders` (
-            `id` INT AUTO_INCREMENT PRIMARY KEY,
-            `sponsor_id` INT NOT NULL,
-            `project_id` INT DEFAULT NULL,
-            `order_date` DATE DEFAULT NULL,
-            `order_reference` VARCHAR(255) DEFAULT NULL,
-            `order_destination` VARCHAR(255) DEFAULT NULL,
-            `order_article_url` VARCHAR(255) DEFAULT NULL,
-            `order_content` TEXT DEFAULT NULL,
-            KEY `idx_so_sponsor` (`sponsor_id`),
-            UNIQUE KEY `uq_so_project` (`project_id`),
-            CONSTRAINT `fk_so_sponsor` FOREIGN KEY (`sponsor_id`) REFERENCES `sponsors` (`id`) ON DELETE CASCADE,
-            CONSTRAINT `fk_so_project` FOREIGN KEY (`project_id`) REFERENCES `projects` (`id`) ON DELETE CASCADE
+        "CREATE TABLE IF NOT EXISTS `track_kinds` (
+            `id` INT NOT NULL AUTO_INCREMENT,
+            `slug` VARCHAR(100) NOT NULL,
+            `name_singular` VARCHAR(100) NOT NULL,
+            `name_plural` VARCHAR(100) NOT NULL,
+            `link_to_project` TINYINT(1) NOT NULL DEFAULT 0,
+            `sort_order` INT NOT NULL DEFAULT 0,
+            `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+            UNIQUE KEY `idx_tk_slug` (`slug`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
-        "CREATE TABLE IF NOT EXISTS `sponsor_articles` (
-            `id` INT AUTO_INCREMENT PRIMARY KEY,
+        "CREATE TABLE IF NOT EXISTS `track_kind_fields` (
+            `id` INT NOT NULL AUTO_INCREMENT,
+            `track_kind_id` INT NOT NULL,
+            `field_key` VARCHAR(100) NOT NULL,
+            `label` VARCHAR(100) NOT NULL,
+            `field_type` ENUM('date','text','textarea','url','number','select','catalog') NOT NULL DEFAULT 'text',
+            `options` TEXT DEFAULT NULL,
+            `catalog_id` INT DEFAULT NULL,
+            `sync_from` VARCHAR(40) DEFAULT NULL,
+            `sort_order` INT NOT NULL DEFAULT 0,
+            UNIQUE KEY `idx_tkf_kind_key` (`track_kind_id`,`field_key`),
+            KEY `idx_tkf_catalog` (`catalog_id`),
+            CONSTRAINT `fk_tkf_kind` FOREIGN KEY (`track_kind_id`) REFERENCES `track_kinds` (`id`) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS `entity_type_track_kinds` (
+            `entity_type_id` INT NOT NULL,
+            `track_kind_id` INT NOT NULL,
+            `sort_order` INT NOT NULL DEFAULT 0,
+            PRIMARY KEY (`entity_type_id`, `track_kind_id`),
+            KEY `idx_ettk_kind` (`track_kind_id`),
+            CONSTRAINT `fk_ettk_entity_type` FOREIGN KEY (`entity_type_id`) REFERENCES `entity_types` (`id`) ON DELETE CASCADE,
+            CONSTRAINT `fk_ettk_kind` FOREIGN KEY (`track_kind_id`) REFERENCES `track_kinds` (`id`) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS `sponsor_kind_records` (
+            `id` INT NOT NULL AUTO_INCREMENT,
             `sponsor_id` INT NOT NULL,
+            `track_kind_id` INT NOT NULL,
             `project_id` INT DEFAULT NULL,
-            `date_received` DATE DEFAULT NULL,
-            `date_live` DATE DEFAULT NULL,
-            `article_title` VARCHAR(255) DEFAULT NULL,
-            `article_url` VARCHAR(255) DEFAULT NULL,
-            KEY `idx_sa_sponsor` (`sponsor_id`),
-            UNIQUE KEY `uq_sa_project` (`project_id`),
-            CONSTRAINT `fk_sa_sponsor` FOREIGN KEY (`sponsor_id`) REFERENCES `sponsors` (`id`) ON DELETE CASCADE,
-            CONSTRAINT `fk_sa_project` FOREIGN KEY (`project_id`) REFERENCES `projects` (`id`) ON DELETE CASCADE
+            `data` LONGTEXT NOT NULL,
+            `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            `updated_at` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (`id`),
+            KEY `idx_skr_sponsor_kind` (`sponsor_id`,`track_kind_id`),
+            KEY `idx_skr_project` (`project_id`),
+            CONSTRAINT `fk_skr_sponsor` FOREIGN KEY (`sponsor_id`) REFERENCES `sponsors` (`id`) ON DELETE CASCADE,
+            CONSTRAINT `fk_skr_kind` FOREIGN KEY (`track_kind_id`) REFERENCES `track_kinds` (`id`) ON DELETE CASCADE,
+            CONSTRAINT `fk_skr_project` FOREIGN KEY (`project_id`) REFERENCES `projects` (`id`) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS `catalogs` (
+            `id` INT NOT NULL AUTO_INCREMENT,
+            `name` VARCHAR(100) NOT NULL,
+            `slug` VARCHAR(100) NOT NULL,
+            `sort_order` INT NOT NULL DEFAULT 0,
+            `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+            UNIQUE KEY `idx_cat_slug` (`slug`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS `catalog_options` (
+            `id` INT NOT NULL AUTO_INCREMENT,
+            `catalog_id` INT NOT NULL,
+            `name` VARCHAR(100) NOT NULL,
+            `slug` VARCHAR(100) NOT NULL,
+            `sort_order` INT NOT NULL DEFAULT 0,
+            `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+            KEY `idx_co_catalog` (`catalog_id`),
+            CONSTRAINT `fk_co_catalog` FOREIGN KEY (`catalog_id`) REFERENCES `catalogs` (`id`) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS `catalog_option_sponsor_types` (
+            `catalog_option_id` INT NOT NULL,
+            `sponsor_type` INT NOT NULL,
+            PRIMARY KEY (`catalog_option_id`, `sponsor_type`),
+            KEY `idx_cost_sponsor_type` (`sponsor_type`),
+            CONSTRAINT `fk_cost_option` FOREIGN KEY (`catalog_option_id`) REFERENCES `catalog_options` (`id`) ON DELETE CASCADE,
+            CONSTRAINT `fk_cost_sponsor_type` FOREIGN KEY (`sponsor_type`) REFERENCES `entity_types` (`id`) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
     ];
 
@@ -501,16 +599,28 @@ function createAllTables(PDO $db): string|bool {
 // --- Seed default data ---
 function seedDefaultData(PDO $db): void {
     $statuses = [
-        ['Idea',       'idea',       1],
-        ['Draft',      'draft',      2],
-        ['In Review',  'in_review',  3],
-        ['Approved',   'approved',   4],
-        ['Published',  'published',  5],
-        ['Archived',   'archived',   6],
+        ['Idea',       'idea',       1, '#fef3c7'],
+        ['Draft',      'draft',      2, '#dbeafe'],
+        ['In Review',  'in_review',  3, '#e0e7ff'],
+        ['Approved',   'approved',   4, '#dcfce7'],
+        ['Published',  'published',  5, '#cffafe'],
+        ['Archived',   'archived',   6, '#e2e8f0'],
     ];
-    $stmt = $db->prepare("INSERT INTO statuses (name, slug, sort_order, is_active) VALUES (?, ?, ?, 1)");
-    foreach ($statuses as [$name, $slug, $order]) {
-        $stmt->execute([$name, $slug, $order]);
+    $stmt = $db->prepare("INSERT INTO statuses (name, slug, sort_order, color, is_active) VALUES (?, ?, ?, ?, 1)");
+    foreach ($statuses as [$name, $slug, $order, $color]) {
+        $stmt->execute([$name, $slug, $order, $color]);
+    }
+
+    $sponsorStatuses = [
+        ['Pending',   'pending',   '#fef3c7', 1],
+        ['Active',    'active',    '#dcfce7', 2],
+        ['Inactive',  'inactive',  '#e2e8f0', 3],
+        ['No Reply',  'no-reply',  '#dbeafe', 4],
+        ['Blacklist', 'blacklist', '#fee2e2', 5],
+    ];
+    $stmt = $db->prepare("INSERT INTO sponsor_statuses (name, slug, color, sort_order) VALUES (?, ?, ?, ?)");
+    foreach ($sponsorStatuses as [$name, $slug, $color, $order]) {
+        $stmt->execute([$name, $slug, $color, $order]);
     }
 
     $stmt = $db->prepare("INSERT INTO project_types (name, slug, sort_order, is_default, is_active) VALUES (?, ?, 1, 1, 1)");
@@ -524,6 +634,98 @@ function seedDefaultData(PDO $db): void {
 
     $stmt = $db->prepare("INSERT INTO companies (name, slug, color, sort_order) VALUES (?, ?, ?, 1)");
     $stmt->execute(['ACME Inc.', 'acme-inc', '#32cd32']);
+
+    $stmt = $db->prepare("INSERT INTO catalogs (name, slug, sort_order, is_active) VALUES (?, ?, 1, 1)");
+    $stmt->execute(['Order Types', 'order-types']);
+    $orderTypeCatalogId = (int)$db->lastInsertId();
+
+    $stmt = $db->prepare("INSERT INTO catalog_options (catalog_id, name, slug, sort_order, is_active) VALUES (?, ?, ?, ?, 1)");
+    foreach ([['Article', 'article', 1], ['Link', 'link', 2], ['Other', 'other', 3]] as [$name, $slug, $order]) {
+        $stmt->execute([$orderTypeCatalogId, $name, $slug, $order]);
+    }
+
+    $trackKinds = [
+        ['order',   'Order',   'Orders',   1],
+        ['article', 'Article', 'Articles', 1],
+    ];
+    $stmt = $db->prepare("INSERT INTO track_kinds (slug, name_singular, name_plural, link_to_project, sort_order, is_active) VALUES (?, ?, ?, ?, ?, 1)");
+    foreach ($trackKinds as $i => [$slug, $nameSingular, $namePlural, $linkToProject]) {
+        $stmt->execute([$slug, $nameSingular, $namePlural, $linkToProject, $i + 1]);
+    }
+
+    $kindFields = [
+        ['order',   'date',        'Order Date',      'date',     null, null,                       1],
+        ['order',   'reference',   'Reference',       'text',     null, 'project_title',            2],
+        ['order',   'order_type',  'Type',            'catalog',  null, null,                       3],
+        ['order',   'destination', 'Destination URL', 'url',      null, null,                       4],
+        ['order',   'article_url', 'Article URL',     'url',      null, null,                       5],
+        ['order',   'content',     'Details',         'textarea', null, 'project_notes',            6],
+        ['article', 'received',    'Received',        'date',     null, null,                       1],
+        ['article', 'live_date',   'Live Date',       'date',     null, 'project_publish_date',     2],
+        ['article', 'title',       'Title',           'text',     null, 'project_title',            3],
+        ['article', 'url',         'URL',             'url',      null, null,                       4],
+    ];
+    $stmt = $db->prepare("SELECT id FROM track_kinds WHERE slug = ?");
+    $kindIds = [];
+    foreach ($trackKinds as [, $slug]) {
+        $stmt->execute([$slug]);
+        $kindIds[$slug] = (int)$stmt->fetchColumn();
+    }
+    $stmt = $db->prepare("SELECT id FROM catalogs WHERE slug = 'order-types'");
+    $stmt->execute();
+    $orderTypesCatalogId = $stmt->fetchColumn();
+    $stmt = $db->prepare("INSERT INTO track_kind_fields (track_kind_id, field_key, label, field_type, catalog_id, sync_from, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?)");
+    foreach ($kindFields as [$kindSlug, $fieldKey, $label, $fieldType, $catalogId, $syncFrom, $sortOrder]) {
+        $stmt->execute([
+            $kindIds[$kindSlug],
+            $fieldKey,
+            $label,
+            $fieldType,
+            $fieldType === 'catalog' ? $orderTypesCatalogId : $catalogId,
+            $syncFrom,
+            $sortOrder,
+        ]);
+    }
+
+    $entityTypes = [
+        ['Sponsor',     'Sponsors',     'sponsor',     'fee',     'orders',    1],
+        ['Contributor', 'Contributors', 'contributor', 'general', 'articles',  2],
+    ];
+    $stmt = $db->prepare("INSERT INTO entity_types (name, name_plural, slug, category, tracks, sort_order, is_active) VALUES (?, ?, ?, ?, ?, ?, 1)");
+    foreach ($entityTypes as [$name, $namePlural, $slug, $category, $tracks, $order]) {
+        $stmt->execute([$name, $namePlural, $slug, $category, $tracks, $order]);
+    }
+
+    $stmt = $db->prepare("SELECT id FROM entity_types WHERE slug = 'sponsor'");
+    $stmt->execute();
+    $sponsorEntityTypeId = $stmt->fetchColumn();
+
+    $stmt = $db->prepare("INSERT INTO entity_type_fees (entity_type_id, name, sort_order) VALUES (?, ?, ?)");
+    foreach ([['Article Price', 1], ['Link Price', 2]] as [$name, $order]) {
+        $stmt->execute([$sponsorEntityTypeId, $name, $order]);
+    }
+
+    $stmt = $db->prepare("SELECT id FROM track_kinds WHERE slug = 'order'");
+    $stmt->execute();
+    $orderKindId = $stmt->fetchColumn();
+    $stmt = $db->prepare("SELECT id FROM track_kinds WHERE slug = 'article'");
+    $stmt->execute();
+    $articleKindId = $stmt->fetchColumn();
+
+    $stmt = $db->prepare("SELECT id FROM entity_types WHERE slug = 'sponsor'");
+    $stmt->execute();
+    $sponsorEntityTypeId = (int)$stmt->fetchColumn();
+    $stmt = $db->prepare("SELECT id FROM entity_types WHERE slug = 'contributor'");
+    $stmt->execute();
+    $contributorEntityTypeId = (int)$stmt->fetchColumn();
+
+    $stmt = $db->prepare("INSERT INTO entity_type_track_kinds (entity_type_id, track_kind_id, sort_order) VALUES (?, ?, ?)");
+    $stmt->execute([$sponsorEntityTypeId, $orderKindId, 1]);
+    $stmt->execute([$contributorEntityTypeId, $articleKindId, 1]);
+
+    $stmt = $db->prepare("INSERT INTO catalog_option_sponsor_types (catalog_option_id, sponsor_type)
+                          SELECT id, ? FROM catalog_options WHERE catalog_id = ?");
+    $stmt->execute([$sponsorEntityTypeId, $orderTypesCatalogId]);
 }
 
 // --- Write all user settings to user_config.php ---

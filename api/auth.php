@@ -25,6 +25,20 @@ if ($method === 'POST') {
         error('Invalid credentials', 401);
     }
 
+    // Keep me logged in: persist the session cookie for 30 days when requested.
+    // Set explicitly (session_set_cookie_params() after session_start() is unreliable).
+    if (!empty($data['remember'])) {
+        $params = session_get_cookie_params();
+        setcookie(session_name(), session_id(), [
+            'expires'  => time() + 60 * 60 * 24 * 30,
+            'path'     => $params['path'],
+            'domain'   => $params['domain'],
+            'secure'   => $params['secure'],
+            'httponly' => $params['httponly'],
+            'samesite' => $params['samesite'] ?? 'Lax',
+        ]);
+    }
+
     $_SESSION['user_id'] = $user['id'];
     $_SESSION['username'] = $user['email'];
     $_SESSION['display_name'] = $user['display_name'];
@@ -105,6 +119,17 @@ if ($method === 'PUT') {
 if ($method === 'DELETE') {
     $_SESSION = [];
     session_destroy();
+    if (isset($_COOKIE[session_name()])) {
+        $params = session_get_cookie_params();
+        setcookie(session_name(), '', [
+            'expires'  => time() - 42000,
+            'path'     => $params['path'],
+            'domain'   => $params['domain'],
+            'secure'   => $params['secure'],
+            'httponly' => $params['httponly'],
+            'samesite' => $params['samesite'] ?? 'Lax',
+        ]);
+    }
     respond(['message' => 'Logged out']);
 }
 

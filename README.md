@@ -1,25 +1,37 @@
 # Simple Project Manager
 
-A lightweight, self-hosted project manager for managing content schedules across teams and companies. Built with vanilla PHP and JavaScript — no frameworks, no build step, no database migrations.
+A lightweight, self-hosted project manager for managing content schedules across teams and companies. Built with vanilla PHP and JavaScript — no frameworks, no build step.
 
 ## Features
 
 ### Views
-- **Board (Kanban)** — Drag-and-drop cards between status columns within each project type
+- **Board (Kanban)** — Drag-and-drop cards between status columns, per project type (plus an "All" tab that follows the main status order)
 - **Table** — Sortable spreadsheet-style list with inline editing
 - **Calendar** — Monthly view with drag-and-drop scheduling and an unscheduled tray
+- **Archive** — Hide finished projects from the working views instead of deleting them; browse and restore them anytime
 
 ### Project Management
 - Create and track projects with titles, notes, publication dates, and status
 - Organize by company and project type (e.g. "Print Ad", "Digital Campaign", "Social Post")
 - Split projects into individual **Parts** with their own scheduled dates
 - Bulk-add parts and auto-generate date sequences
-- Customizable terminology — rename "Project", "Part", "Company", "Type", "Status", and view labels to match your workflow
+- **Auto-finalization** — once a project's live date (or all of its part dates) have passed, it is moved automatically to the final status of its project type, and every move is recorded in the Activity log
+- **Date-driven completion** — a project counts as completed when its dates have passed (not by a manual status), which powers the completion badges and the hide-completed filter
+- **Archive** — archive a project from the editor or from its board card; it keeps its current status, leaves the Board/Table/Calendar, and can be restored from the Archive view (editing a future date restores it automatically)
+- Customizable terminology — rename "Project", "Part", "Company", "Type", "Status", view labels, entity types, track kinds, and catalogs to match your workflow
+
+### Sponsors & Contributors
+- Track sponsors, contributors, vendors, and any other entity type with contacts, emails, notes, and per-type tracking sections
+- **User-defined entity types** — create your own types from the Admin panel, each with a singular/plural name, a category (Fee Paying or General), and its own set of fee fields (free-text values shown per entity)
+- **Track Kinds** — each entity type decides which tracking sections its records use (the default "Order History" and "Articles" sections are just seeded kinds). Kinds have their own singular/plural names and configurable fields (date, text, textarea, URL, number, select, catalog)
+- **Catalogs** — shared option lists that feed select/catalog fields; options can be scoped to specific entity types
+- Records created from a project are linked back to it — updates to the project's title, notes, or dates flow through to the sponsor record, and fields can be auto-filled from the linked project (read-only on the form)
 
 ### Scheduling
 - Assign planned publication dates to projects and parts
 - Drag unscheduled items onto the calendar
-- Hide completed projects from view
+- Hide completed projects from view (completion is decided by the project's own dates)
+- Auto-finalize projects onto their type's final status once their dates have passed
 - Per-user setting for default days between parts
 
 ### Collaboration
@@ -29,8 +41,9 @@ A lightweight, self-hosted project manager for managing content schedules across
 
 ### Administration
 - Browser-based install wizard — no command line needed
-- Manage users, companies, project types, statuses, and terminology from the Admin panel
-- Configure SMTP email settings for password resets and notifications
+- Manage users, companies, project types, statuses (drag-to-reorder), sponsor statuses, terminology, entity types, track kinds, catalogs, and mail settings from the Admin panel
+- Full Activity log of every change across the system
+- In-app backup, update notifications, and one-click upgrade that also applies pending database migrations
 - Assign company access per user — control who sees what
 
 ### Customization
@@ -59,7 +72,7 @@ Company assignments are managed by Super Admins. Users only see projects belongi
 ## Installation
 
 1. Upload all files to your web server (e.g. `public_html/simple-project-manager/`)
-2. Ensure the web server can write to the project root (for `.htaccess` and `config.php` generation)
+2. Ensure the web server can write to the project root (for `.htaccess` and `api/user_config.php` generation)
 3. Navigate to `https://yourdomain.com/simple-project-manager/install.php` in your browser
 4. Follow the 6-step wizard:
    - **Step 1** — Enter database credentials
@@ -71,7 +84,9 @@ Company assignments are managed by Super Admins. Users only see projects belongi
 5. Log in with your new admin credentials
 6. Delete `install.php` for security (optional but recommended)
 
-The install script generates `api/config.php` with your database credentials and configures `.htaccess` for URL routing.
+The install script generates `api/user_config.php` with your database and SMTP settings, and configures `.htaccess` for URL routing.
+
+> **Updating an existing installation?** Upload the new files over your existing install — your `api/user_config.php` and `.htaccess` are never overwritten. Then run `migrate.php` (or use the in-app upgrade) to apply any pending database migrations.
 
 ## How to Update
 
@@ -86,8 +101,8 @@ To receive email notifications when new versions are released, **Watch** the rep
 ### Manual Update Steps
 1. Back up your database and files
 2. Download the latest release from GitHub
-3. Upload the new files over your existing installation (your `api/config.php` and `api/mail_settings.php` will not be overwritten)
-4. Check the release notes for any database changes — run any new SQL if needed
+3. Upload the new files over your existing installation (your `api/user_config.php` and `.htaccess` will not be overwritten)
+4. Run `migrate.php` in your browser to apply any pending database migrations (release notes will tell you when this is needed)
 5. Log in and verify everything works
 
 ### Disable Update Notifications
@@ -107,22 +122,29 @@ If you prefer not to receive update notifications, go to **Admin > Updates** and
 ```
 ├── index.php              # Entry point — routes API requests, serves SPA
 ├── install.php            # Browser-based install wizard
+├── migrate.php            # Web runner that applies pending DB migrations
+├── upgrade.php            # Standalone upgrade script (backup + migrate)
 ├── VERSION                # Current version number
+├── migrations/            # SQL migration files, applied via migrate.php / upgrade.php
 ├── api/                   # PHP API endpoints
-│   ├── config.php         # Database configuration (generated by installer)
+│   ├── config.php         # App defaults (DB + SMTP), overridden by user_config.php
+│   ├── user_config.php    # Your DB + SMTP settings (generated by installer, git-ignored)
 │   ├── version.php        # Defines APP_VERSION constant
 │   ├── auth.php           # Authentication
-│   ├── projects.php       # Project CRUD
+│   ├── projects.php       # Project CRUD (incl. archive/restore and auto-finalize)
 │   ├── users.php          # User management
 │   ├── companies.php      # Company management
 │   ├── statuses.php       # Status definitions
 │   ├── types.php          # Project type definitions
+│   ├── entity_types.php   # Sponsor/contributor entity type definitions
+│   ├── track_kinds.php    # Reusable tracking sections (fields, project sync)
+│   ├── catalogs.php       # Shared option lists for select/catalog fields
 │   ├── type_statuses.php  # Type-to-status pipeline mappings
 │   ├── update_check.php   # Checks GitHub for new releases
 │   ├── system_message.php # System message helper
 │   ├── messages.php       # User messaging
 │   ├── user_preferences.php # Per-user settings
-│   ├── mail_settings.php  # SMTP config (generated by installer/admin)
+│   ├── migrations.php     # Migration runner class (used by migrate.php / upgrade.php)
 │   └── ...
 └── public/                # Frontend assets (served directly)
     ├── index.html         # SPA shell
@@ -132,7 +154,9 @@ If you prefer not to receive update notifications, go to **Admin > Updates** and
     │   ├── api.js         # API client
     │   ├── kanban.js      # Board view
     │   ├── table.js       # Table view
-    │   └── calendar.js    # Calendar view
+    │   ├── calendar.js    # Calendar view
+    │   ├── sponsors.js    # Sponsors / contributors view
+    │   └── archive.js     # Archive view
     └── inc/PHPMailer/     # Email library (bundled)
 ```
 

@@ -4,8 +4,8 @@
 
 define('DB_HOST', $DB_HOST ?? getenv('DB_HOST') ?: 'localhost');
 define('DB_NAME', $DB_NAME ?? getenv('DB_NAME') ?: 'publication_calendar');
-define('DB_USER', $DB_USER ?? getenv('DB_USER') ?: 'username');
-define('DB_PASS', $DB_PASS ?? getenv('DB_PASS') ?: 'userpassword');
+define('DB_USER', $DB_USER ?? getenv('DB_USER') ?: 'root');
+define('DB_PASS', $DB_PASS ?? getenv('DB_PASS') ?: '');
 
 define('SMTP_HOST',    $SMTP_HOST    ?? getenv('SMTP_HOST')    ?: '');
 define('SMTP_PORT',    $SMTP_PORT    ?? getenv('SMTP_PORT')    ?: 587);
@@ -29,7 +29,12 @@ define('APP_URL', getenv('APP_URL') ?: (function() {
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, PATCH, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization');
-header('Content-Type: application/json; charset=utf-8');
+
+// Only force JSON for API requests. Standalone HTML tools (e.g. upgrade.php, migrate.php)
+// that include config.php must render as text/html instead of raw source.
+if (strpos($_SERVER['SCRIPT_NAME'] ?? '', '/api/') !== false) {
+    header('Content-Type: application/json; charset=utf-8');
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -37,6 +42,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 if (session_status() === PHP_SESSION_NONE) {
+    // Keep server-side sessions alive long enough for "Keep me logged in"
+    // (30 days), otherwise PHP would GC the file after ~24 min of inactivity.
+    ini_set('session.gc_maxlifetime', 60 * 60 * 24 * 30);
     session_start();
 }
 
@@ -160,6 +168,37 @@ function logActivity(PDO $db, array $data): void {
     }
 }
 
+function isProjectDateCompleted(PDO $db, int $projectId): bool {
+    $stmt = $db->prepare("SELECT COUNT(*) FROM project_parts WHERE project_id = ?");
+    $stmt->execute([$projectId]);
+    $partCount = (int)$stmt->fetchColumn();
+    if ($partCount > 0) {
+        $stmt = $db->prepare("SELECT COUNT(*) FROM project_parts WHERE project_id = ? AND planned_publish_date IS NOT NULL AND planned_publish_date < CURDATE()");
+        $stmt->execute([$projectId]);
+        return (int)$stmt->fetchColumn() === $partCount;
+    }
+    $stmt = $db->prepare("SELECT planned_publish_date FROM projects WHERE id = ?");
+    $stmt->execute([$projectId]);
+    $date = $stmt->fetchColumn();
+    return $date !== null && $date !== false && $date < date('Y-m-d');
+}
+
+function restoreProjectIfNotCompleted(PDO $db, int $projectId): void {
+    $stmt = $db->prepare("SELECT title, company_id, archived_at FROM projects WHERE id = ?");
+    $stmt->execute([$projectId]);
+    $p = $stmt->fetch();
+    if (!$p || $p['archived_at'] === null) return;
+    if (isProjectDateCompleted($db, $projectId)) return;
+    $db->prepare("UPDATE projects SET archived_at = NULL WHERE id = ?")->execute([$projectId]);
+    logActivity($db, [
+        'company_id' => $p['company_id'] ? (int)$p['company_id'] : null,
+        'entity_type' => 'project',
+        'entity_id' => $projectId,
+        'entity_name' => $p['title'],
+        'action' => 'restored',
+    ]);
+}
+
 function respond(mixed $data, int $status = 200): void {
     http_response_code($status);
     echo json_encode(['success' => true, 'data' => $data], JSON_UNESCAPED_UNICODE);
@@ -185,9 +224,11 @@ function getStatusIdBySlug(PDO $db, string $slug): ?int {
 }
 
 /**
- * Keep a project's sponsor order/article history entry in sync with the project.
- * Sponsor (type 0) projects populate Order History; Contributor (type 1) projects
- * populate Articles Tracking. Non-synced fields on existing entries are preserved.
+ * Keep a project's sponsor history records in sync with the project.
+ * Every track kind that is enabled for the project's sponsor entity type and
+ * supports project linking gets one record per project. Fields whose schema
+ * declares a sync source are always rewritten from the project; other fields
+ * are preserved.
  */
 function syncProjectSponsorHistory(PDO $db, int $projectId): void {
     $stmt = $db->prepare("SELECT id, sponsor_id, title, notes, planned_publish_date FROM projects WHERE id = ?");
@@ -196,49 +237,68 @@ function syncProjectSponsorHistory(PDO $db, int $projectId): void {
     if (!$p) return;
 
     $sponsorId = $p['sponsor_id'] ? (int)$p['sponsor_id'] : null;
-    $type = null;
+
+    // kinds => [field_key => sync_source] for the sponsor's entity type
+    $kinds = [];
     if ($sponsorId) {
-        $stmt = $db->prepare("SELECT type FROM sponsors WHERE id = ?");
+        $stmt = $db->prepare("SELECT tk.id
+                              FROM sponsors s
+                              JOIN entity_type_track_kinds ettk ON ettk.entity_type_id = s.entity_type_id
+                              JOIN track_kinds tk ON tk.id = ettk.track_kind_id
+                              WHERE s.id = ? AND tk.link_to_project = 1");
         $stmt->execute([$sponsorId]);
-        $type = $stmt->fetchColumn();
-        if ($type === false) $type = null;
-    }
-
-    $orderStmt = $db->prepare("SELECT id FROM sponsor_orders WHERE project_id = ?");
-    $orderStmt->execute([$projectId]);
-    $orderIdRaw = $orderStmt->fetchColumn();
-    $orderId = $orderIdRaw ? (int)$orderIdRaw : null;
-
-    $articleStmt = $db->prepare("SELECT id FROM sponsor_articles WHERE project_id = ?");
-    $articleStmt->execute([$projectId]);
-    $articleIdRaw = $articleStmt->fetchColumn();
-    $articleId = $articleIdRaw ? (int)$articleIdRaw : null;
-
-    if (!$sponsorId || $type === null) {
-        if ($orderId)   $db->prepare("DELETE FROM sponsor_orders WHERE id = ?")->execute([$orderId]);
-        if ($articleId) $db->prepare("DELETE FROM sponsor_articles WHERE id = ?")->execute([$articleId]);
-        return;
-    }
-
-    if ((int)$type === 0) {
-        if ($articleId) $db->prepare("DELETE FROM sponsor_articles WHERE id = ?")->execute([$articleId]);
-        if ($orderId) {
-            $db->prepare("UPDATE sponsor_orders SET order_reference = ?, order_content = ? WHERE id = ?")
-                ->execute([$p['title'], $p['notes'], $orderId]);
-        } else {
-            $db->prepare("INSERT INTO sponsor_orders (sponsor_id, project_id, order_date, order_reference, order_content)
-                          VALUES (?, ?, CURDATE(), ?, ?)")
-                ->execute([$sponsorId, $projectId, $p['title'], $p['notes']]);
+        foreach ($stmt->fetchAll() as $k) {
+            $kinds[(int)$k['id']] = [];
         }
-    } else {
-        if ($orderId) $db->prepare("DELETE FROM sponsor_orders WHERE id = ?")->execute([$orderId]);
-        if ($articleId) {
-            $db->prepare("UPDATE sponsor_articles SET article_title = ?, date_live = ? WHERE id = ?")
-                ->execute([$p['title'], $p['planned_publish_date'], $articleId]);
+        if ($kinds) {
+            $stmt = $db->query("SELECT track_kind_id, field_key, sync_from FROM track_kind_fields WHERE sync_from IS NOT NULL");
+            foreach ($stmt->fetchAll() as $f) {
+                $kindId = (int)$f['track_kind_id'];
+                if (isset($kinds[$kindId])) {
+                    $kinds[$kindId][$f['field_key']] = $f['sync_from'];
+                }
+            }
+        }
+    }
+
+    $stmt = $db->prepare("SELECT id, track_kind_id, data FROM sponsor_kind_records WHERE project_id = ?");
+    $stmt->execute([$projectId]);
+    $linked = [];
+    foreach ($stmt->fetchAll() as $row) {
+        $linked[(int)$row['track_kind_id']] = $row;
+    }
+
+    foreach ($kinds as $kindId => $sourceMap) {
+        $synced = [];
+        foreach ($sourceMap as $fieldKey => $source) {
+            $value = match ($source) {
+                'project_title' => $p['title'],
+                'project_notes' => $p['notes'],
+                'project_publish_date' => $p['planned_publish_date'],
+                default => null,
+            };
+            $synced[$fieldKey] = ($value !== null && $value !== '') ? (string)$value : null;
+        }
+
+        if (isset($linked[$kindId])) {
+            $row = $linked[$kindId];
+            $data = json_decode((string)$row['data'], true) ?: [];
+            foreach ($synced as $k => $v) {
+                $data[$k] = $v; // non-synced fields are preserved
+            }
+            $db->prepare("UPDATE sponsor_kind_records SET data = ?, sponsor_id = ? WHERE id = ?")
+                ->execute([json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $sponsorId, (int)$row['id']]);
         } else {
-            $db->prepare("INSERT INTO sponsor_articles (sponsor_id, project_id, date_received, article_title, date_live)
-                          VALUES (?, ?, CURDATE(), ?, ?)")
-                ->execute([$sponsorId, $projectId, $p['title'], $p['planned_publish_date']]);
+            $db->prepare("INSERT INTO sponsor_kind_records (sponsor_id, track_kind_id, project_id, data, created_at, updated_at)
+                          VALUES (?, ?, ?, ?, NOW(), NOW())")
+                ->execute([$sponsorId, $kindId, $projectId, json_encode($synced, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
+        }
+    }
+
+    // Drop records whose kind is no longer enabled for the project's sponsor
+    foreach ($linked as $kindId => $row) {
+        if (!isset($kinds[$kindId])) {
+            $db->prepare("DELETE FROM sponsor_kind_records WHERE id = ?")->execute([(int)$row['id']]);
         }
     }
 }
@@ -258,12 +318,20 @@ function loadTerms(): array {
         'status_plural' => 'Statuses',
         'stage_singular' => 'Stage',
         'stage_plural' => 'Stages',
+        'track_kind_singular' => 'Track Kind',
+        'track_kind_plural' => 'Track Kinds',
+        'catalog_singular' => 'Catalog',
+        'catalog_plural' => 'Catalogs',
+        'entity_type_singular' => 'Entity Type',
+        'entity_type_plural' => 'Entity Types',
         'view_board' => 'Board',
         'view_table' => 'Table',
         'view_calendar' => 'Calendar',
         'part_date_label' => 'Scheduled Live Date',
         'hide_completed' => 'Hide Completed',
         'project_complete' => 'Project Complete',
+        'view_archive' => 'Archive',
+        'restore' => 'Restore',
     ];
     try {
         $db = getDB();

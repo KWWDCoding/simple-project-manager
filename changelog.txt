@@ -1,0 +1,307 @@
+================================================================================
+ CHANGELOG — Simple Project Manager
+================================================================================
+All notable changes are recorded here. Format loosely based on Keep a Changelog.
+Each entry is dated and grouped by type:
+
+  [Added]       New features
+  [Changed]     Changes to existing functionality
+  [Fixed]       Bug fixes
+  [Infra]       Database / build / tooling changes
+
+This file tracks work before it is pushed to GitHub, so we don't lose track
+of what was accomplished.
+
+================================================================================
+ 2026-09-14
+===============================================================================
+
+[Added] User-defined Entity Types (Sponsors / Contributors refactor)
+  - Sponsors and Contributors are no longer hardcoded types. Admins can now
+    create their own entity types via a new Admin > Entity Types tab, each
+    with:
+      * A singular and plural name (e.g. Sponsor / Sponsors, Contributor /
+        Contributors).
+      * A category: "Fee Paying" (entities get their own price fields) or
+        "General".
+      * A tracking setting: Order History, Articles, or both. The sections
+        shown on each entity's form follow this setting.
+  - Fee-paying entity types define their own list of fee fields (free-text
+    values, e.g. Article Price, Link Price). These replace the previously
+    hardcoded Sponsor price columns, and each entity type now has a distinct
+    set of valid fields.
+  - The Sponsors view is now driven by entity types: a tab strip shows one
+    tab per active type, columns adapt to the type's fees and tracking, and
+    dynamic names are used throughout (view title, add buttons, toasts).
+  - The project sponsor picker also shows one tab per active entity type, and
+    its hint text reflects what will be recorded (orders, articles, or both).
+  - Order Types can now be restricted per entity type (the old hardcoded
+    "Sponsor / Contributor" checkboxes are gone).
+  - Deleting an entity type in use prompts the admin to either move its
+    entities to another type (fee values are cleared if the target has none)
+    or delete the entities along with the type. Deleting a type also cleans up
+    its fee fields and order-type mappings.
+  - Hardcoded "Sponsor" / "Contributor" terminology entries were removed from
+    the Terminology admin panel; labels now come from the entity types.
+
+[Changed] API
+  - New endpoint: api/entity_types.php (GET list/detail, POST create, PUT
+    update/reorder, DELETE remove with optional move_to / delete_entities).
+    Write actions require super_admin OR admin.
+  - api/sponsors.php: lists and details now operate on entity_type_id, expose
+    the entity type name/plural/category/tracks, and return fee values per
+    entity. Fee values are saved via the same endpoint.
+  - api/order_types.php: sponsor-type restrictions are validated against
+    entity_types ids instead of the old 0/1 values.
+  - api/config.php: syncProjectSponsorHistory() now follows each entity type's
+    "tracks" setting (orders / articles / both) instead of assuming Sponsor
+    always gets an order and Contributor always gets an article.
+  - api/projects.php: project lists and details include sponsor_type_name and
+    sponsor_type_name_plural for badges and tooltips.
+  - JS: api.js exposes entityTypes endpoints; the sponsors filter parameter is
+    now entity_type_id.
+
+[Infra] Database changes (migration 008_add_entity_types.sql)
+  - New tables: entity_types, entity_type_fees, sponsor_fees.
+  - sponsors gained entity_type_id (FK) and existing rows were migrated based
+    on the old type column; legacy article_price/link_price were backfilled
+    into sponsor_fees.
+  - order_type_sponsor_types.sponsor_type was remapped from 0/1 to entity
+    type ids (FK), migrating existing mappings to the seeded Sponsor type.
+  - Migration 008 is self-contained and re-runnable: it (re)creates the
+    order-types tables IF NOT EXISTS so it no longer hard-depends on migration
+    005 having fully applied, the sponsor_type remap is gated on the column
+    still being the legacy TINYINT, and the FK adds use drop-then-add in
+    separate ALTERs (a combined ALTER with DROP + ADD fails on MariaDB).
+  - Migrations 005 and 006 seed derived tables with explicit column aliases
+    (MariaDB names derived columns from the first SELECT's literals, which
+    caused a duplicate-column error on the seed INSERTs), and 005's
+    order-type guard no longer depends on the sponsor_type value.
+  - Fresh installs create the same schema and seed two types: "Sponsor" (Fee
+    Paying; tracks orders; fees Article Price + Link Price) and "Contributor"
+    (General; tracks articles).
+
+[Fixed] Sponsor note and order rows
+  - New note and order rows now pre-fill today's date instead of opening
+    blank.
+  - Note/order content containing double quotes no longer truncates the rest
+    of the row when the detail form is reopened.
+
+===============================================================================
+
+===============================================================================
+ 2026-08-16
+================================================================================
+
+[Added] Configurable status colours for project and sponsor/contributor pills
+  - Project status pills in the Table view and Kanban column headers now use a
+    per-status colour set via the Admin > Statuses tab (new colour picker per
+    status). The pill text auto-contrasts for readability.
+  - Project type pills in the Table view and Kanban cards now use a per-type
+    colour set via the Admin > Project Types tab (new colour picker per type).
+    Types start colourless until the admin picks one.
+  - Sponsor/contributor status pills now use configurable colours via a new
+    Admin > Sponsor Statuses tab (visible to Admin + Super Admin). The 5 fixed
+    statuses (Pending, Active, Inactive, No Reply, Blacklist) each have a
+    colour picker with sensible defaults.
+  - Kanban column headers show a small coloured dot matching the status colour.
+  - Colours are theme-aware: in dark mode, pill backgrounds are dimmed via
+    color-mix() and text shifts to a lighter tint for readability.
+
+[Infra] Database changes (migration 006_add_status_colors.sql)
+  - statuses table gained column: color VARCHAR(7) DEFAULT NULL.
+    Existing rows seeded with defaults (Idea amber, Draft blue, In Review
+    indigo, Approved green, Published cyan, Archived slate).
+  - New table: sponsor_statuses (id, name, slug, color, sort_order) seeded
+    with the 5 sponsor/contact statuses and their current default colours.
+  - install.php updated to match (fresh installs get the same schema + seeds).
+
+[Infra] Database changes (migration 007_add_type_colors.sql)
+  - project_types table gained column: color VARCHAR(7) DEFAULT NULL.
+    Types start colourless until the admin picks a colour via the Types tab.
+  - install.php updated to match.
+
+[Changed] API
+  - api/statuses.php: POST and PUT now accept a "color" field (hex string).
+  - api/types.php: POST and PUT now accept a "color" field (hex string).
+  - New endpoint: api/sponsor_statuses.php (GET list, PUT update colour).
+    Write actions require super_admin OR admin.
+  - api/projects.php: list and detail queries now include status_color and
+    type_color.
+  - api/type_statuses.php: now includes status_color (for Kanban columns).
+
+[Changed] Admin section
+  - Statuses tab now shows a colour picker per status row. Changing the colour
+    saves immediately (like the Company colour picker pattern).
+  - Project Types tab now shows a colour picker per type row. Changing the
+    colour saves immediately.
+  - New "Sponsor Statuses" tab (visible to Admin + Super Admin) with a colour
+    picker per status. Changing a colour saves immediately.
+
+================================================================================
+
+[Added] Configurable Order Types for sponsor orders
+  - New "Order Types" tab in the Admin modal (visible to Super Admin AND Admin).
+  - Order types are seeded with: Article, Link, Other. Admins can add, rename,
+    reorder, activate/deactivate, and delete them.
+  - Each order can now be tagged with an order type. The order table in the
+    sponsor detail form gained a "Type" column (dropdown).
+  - Order types can be restricted per Sponsor Type (Sponsor / Contributor):
+      * An order type with neither box checked applies to all sponsor types.
+      * The dropdown in the order form is filtered by the sponsor's type.
+      * This mapping is stored in a junction table so it survives the planned
+        Sponsor Type refactor.
+  - Deleting an order type clears it from existing orders (they keep their
+    data but show no type); it never blocks the delete.
+
+[Infra] Database changes (migration 005_add_order_types.sql)
+  - New table: order_types (id, name, slug, sort_order, is_active).
+  - New table: order_type_sponsor_types (order_type_id, sponsor_type).
+  - sponsor_orders gained column: order_type_id INT DEFAULT NULL.
+  - install.php updated to match (fresh installs get the same schema + seed).
+
+[Changed] API
+  - New endpoint: api/order_types.php (GET list, POST create, PUT update/reorder,
+    DELETE remove). Write actions require super_admin OR admin.
+  - api/sponsors.php saveOrders() now persists order_type_id for both new and
+    existing orders, including orders linked to a project.
+  - Project-created orders (syncProjectSponsorHistory) keep no type until set.
+
+[Changed] Admin section converted from a modal to a full-page view
+  - The Admin modal is now a dedicated "Admin" view (accessible via the gear
+    button, or directly at #admin).
+  - It keeps all 10 tabs (Companies, Project Types, Users, Statuses, Order
+    Types, Terminology, Email Settings, Activity, Updates, Backup); a Back
+    button returns to the previous view.
+
+[Fixed] View navigation could fail until a page refresh
+  - After signing in through the login form, the Board/Table/Calendar/Sponsors
+    and Admin buttons were never bound, so clicking them did nothing until the
+    page was reloaded. View buttons and admin tabs are now bound in both the
+    session-restore and login paths.
+  - View switching also no longer gets skipped when a data fetch is already in
+    flight (the Sponsors branch now runs before the in-flight guard).
+
+[Added] "Keep me logged in" checkbox on the login page
+  - Checking it keeps the session alive for 30 days across browser restarts.
+  - Unchecked, the session still expires when the browser closes.
+  - The session cookie is cleared on sign-out, and server-side sessions are
+    retained for up to 30 days so the persistent cookie actually survives
+    periods of inactivity.
+
+[Changed] Zebra striping on table rows
+  - Alternate row colours in the Table view and the Sponsors/Contributors list
+    to make entries easier to scan. Works in light and dark mode; row hover
+    still highlights.
+
+===============================================================================
+ 2026-09-14 (late)
+===============================================================================
+
+[Added] Track Kinds admin (Sponsors / Contributors rework part 2)
+  - The previously hardcoded "Order History" and "Articles" tracking sections
+    are now user-defined Track Kinds (Admin > Track Kinds).
+  - Each kind has singular/plural names, an optional project link, and its own
+    configurable fields. Field types: date, text, textarea, url, number, select
+    and catalog (drop-down fed by a Catalog).
+  - Field values can be auto-filled ("sync_from") from the linked project's
+    title, notes or planned publish date. Sync fields are read-only on the
+    entity form and re-flow when the project changes.
+  - Entity Types pick which track kinds they use (Admin > Entity Types, the
+    "Tracking" checkboxes). The sections shown on each entity's edit form and
+    the column counts on the list follow that selection.
+
+[Added] Catalogs admin (replaces Order Types)
+  - The old Order Types dropdown is gone. A generic Catalog (Admin > Catalogs)
+    holds options that can be shared by any select/catalog kind field.
+  - Catalog options can be scoped to specific entity types, toggled
+    active/inactive, renamed, reordered (drag), added and deleted.
+
+[Changed] Sponsors / Contributors reworked onto kinds
+  - Sponsor (and contributor) edit forms now render a section per track kind.
+    Records are stored generically in sponsor_kind_records (JSON data) instead
+    of the separate sponsor_orders / sponsor_articles tables; project-linked
+    records keep their project and translate on project changes.
+  - List counts derive from the sponsor's track kinds.
+
+[Infra] Migration 010_track_kinds.sql
+  - Creates track_kinds / track_kind_fields / catalogs / catalog_options /
+    catalog_option_sponsor_types / sponsor_kind_records and moves existing
+    orders/articles into generic records (JSON), back-filling the entity-type
+    kind links, the Order Types catalog and sponsorship scoping.
+  - Drops sponsor_orders, sponsor_articles, order_types and
+    order_type_sponsor_types, and removes the dead article_price/link_price
+    columns from sponsors. Applied to the live DB (48 records preserved).
+
+[Added] Terminology entries for Track Kinds, Catalogs and Entity Types
+  - New user-editable terms (singular + plural) in Admin > Terminology for
+    "Track Kind(s)", "Catalog(s)" and "Entity Type(s)". Admins can rename them
+    to their industry wording (e.g. Track Kinds -> Campaigns).
+  - The admin tab labels (Track Kinds / Catalogs / Entity Types) follow these
+    terms, as do the "Add New ..." section headings (Catalogs and Entity Types
+    tabs now have one, matching Track Kinds), form labels, descriptions, toasts
+    and delete-confirm messages.
+
+================================================================================
+ 2026-09-15
+================================================================================
+
+[Added] Date inputs default to today
+  - New record/part rows (orders, quotes, notes) and the new-project modal
+    pre-fill today's date; existing values and cleared dates are preserved.
+    Read-only date fields synced from a linked project stay empty.
+
+[Added] Top "Add" buttons on sponsor sections
+  - Order/Quote kind sections, the Notes Log and Contacts all now have their
+    "+ Add ..." button in the section header as well as at the bottom.
+  - New kind/note rows are inserted at the top (newest first, matching the
+    saved order); contacts still append at the bottom.
+
+[Added] Status admin drag-to-reorder
+  - Admin > Statuses now supports drag-to-reorder (Sortable), persisting
+    sort_order which drives the project status dropdowns and lists.
+
+[Changed] Board "All" tab follows the main status order
+  - The Kanban "All" view now orders columns by the global status sort order.
+    Per-type tabs keep their own pipeline ordering.
+
+[Added] Auto-finalizing of completed projects
+  - Projects whose live date (or all part dates) has passed are automatically
+    moved to the final status of their project type (last active status in
+    that type's pipeline; falls back to the last active status overall).
+  - Runs when the project list loads, is idempotent, and each move is recorded
+    in the Activity log as an "auto-finalized" status change.
+
+[Added] Project archive
+  - Completed projects can now be hidden from the status flow without being
+    deleted. Archiving (editor-modal button or the archive icon on kanban
+    cards) keeps the project at its current (last) status and stamps an
+    archived date; it then disappears from the Board/Table/Calendar.
+  - New "Archive" view (nav tab with a count badge) lists archived projects
+    with the usual filters, remembers when each was archived, and offers a
+    Restore action that returns the project to the status flow.
+  - Editing an archived project's live date (or part dates) into the future
+    restores it automatically. Archive/restore events are recorded in the
+    Activity log.
+  - "Completed" is now purely date-driven: a project in the final status with
+    a future live date no longer shows the completed badge until its dates
+    pass. Schema: migration 011 adds projects.archived_at.
+
+[Changed] Archive/Restore updates the view in place
+  - Archiving (card icon or editor modal) and restoring now update the current
+    view (board/table/calendar/archive) without a full refresh, so the scroll
+    position and layout are preserved instead of jumping back to the start of
+    the board. Saving an archived project to a future date likewise drops it
+    from the Archive view in place.
+
+[Infra] Version 1.3.0 release packaging
+  - VERSION bumped from 1.2.0 to 1.3.0.
+  - SPA assets (CSS + JS) are cache-busted with the release version
+    (?v=1.3.0) so browsers pick up the updated bundle after an upgrade.
+  - README refreshed to cover entity types, track kinds, catalogs,
+    auto-finalization, the project archive and date-driven completion, and
+    corrected stale references (api/user_config.php instead of
+    api/config.php / api/mail_settings.php; added migrations/, migrate.php,
+    upgrade.php and archive.js to the project structure).
+
+================================================================================

@@ -11,11 +11,15 @@ switch ($method) {
         if ($id) {
             getProject($db, $id);
         } else {
+            finalizeCompletedProjects($db);
             listProjects($db);
         }
         break;
     case 'POST':
         requireEditor();
+        $action = $_GET['action'] ?? '';
+        if ($action === 'archive') { archiveProject($db, $id); break; }
+        if ($action === 'restore') { restoreProject($db, $id); break; }
         createProject($db);
         break;
     case 'PUT':
@@ -37,6 +41,9 @@ function listProjects(PDO $db): void {
     [$accessWhere, $accessParams] = getCompanyAccessFilter($db, (int)$_SESSION['user_id']);
     $where[] = $accessWhere;
     $params = array_merge($params, $accessParams);
+
+    $showArchived = ($_GET['archived'] ?? '') === '1';
+    $where[] = $showArchived ? 'p.archived_at IS NOT NULL' : 'p.archived_at IS NULL';
 
     if (!empty($_GET['company_id'])) {
         $where[] = 'p.company_id = ?';
@@ -61,10 +68,10 @@ function listProjects(PDO $db): void {
         $params[] = '%' . $_GET['search'] . '%';
     }
 
-    $sql = "SELECT p.*, c.name AS company_name, c.color AS company_color,
-            t.name AS type_name, s.name AS status_name,
+    $select = "SELECT p.*, c.name AS company_name, c.color AS company_color,
+            t.name AS type_name, t.color AS type_color, s.name AS status_name, s.color AS status_color,
             u.display_name AS created_by_name, a.display_name AS assigned_to_name,
-            sp.name AS sponsor_name, sp.type AS sponsor_type
+            sp.name AS sponsor_name, sp.entity_type_id AS sponsor_type, et.name AS sponsor_type_name, et.name_plural AS sponsor_type_name_plural
             FROM projects p
             LEFT JOIN companies c ON c.id = p.company_id
             LEFT JOIN project_types t ON t.id = p.project_type_id
@@ -72,10 +79,23 @@ function listProjects(PDO $db): void {
             LEFT JOIN users u ON u.id = p.created_by
             LEFT JOIN users a ON a.id = p.assigned_to
             LEFT JOIN sponsors sp ON sp.id = p.sponsor_id
-            WHERE " . implode(' AND ', $where) . "
-            ORDER BY p.sort_position ASC, p.updated_at DESC";
+            LEFT JOIN entity_types et ON et.id = sp.entity_type_id
+            WHERE " . implode(' AND ', $where);
 
-    $stmt = $db->prepare($sql);
+    if (!empty($_GET['count'])) {
+        $countSql = "SELECT COUNT(*)
+            FROM projects p
+            LEFT JOIN project_types t ON t.id = p.project_type_id
+            LEFT JOIN statuses s ON s.id = p.status_id
+            LEFT JOIN sponsors sp ON sp.id = p.sponsor_id
+            WHERE " . implode(' AND ', $where);
+        $countStmt = $db->prepare($countSql);
+        $countStmt->execute($params);
+        respond(['count' => (int)$countStmt->fetchColumn()]);
+    }
+
+    $order = $showArchived ? "ORDER BY p.archived_at DESC, p.title ASC" : "ORDER BY p.sort_position ASC, p.updated_at DESC";
+    $stmt = $db->prepare($select . " " . $order);
     $stmt->execute($params);
     $projects = $stmt->fetchAll();
 
@@ -88,9 +108,9 @@ function listProjects(PDO $db): void {
 
 function getProject(PDO $db, int $id): void {
     $stmt = $db->prepare("SELECT p.*, c.name AS company_name, c.color AS company_color,
-            t.name AS type_name, s.name AS status_name,
+            t.name AS type_name, t.color AS type_color, s.name AS status_name, s.color AS status_color,
             u.display_name AS created_by_name, a.display_name AS assigned_to_name,
-            sp.name AS sponsor_name, sp.type AS sponsor_type
+            sp.name AS sponsor_name, sp.entity_type_id AS sponsor_type, et.name AS sponsor_type_name, et.name_plural AS sponsor_type_name_plural
             FROM projects p
             LEFT JOIN companies c ON c.id = p.company_id
             LEFT JOIN project_types t ON t.id = p.project_type_id
@@ -98,6 +118,7 @@ function getProject(PDO $db, int $id): void {
             LEFT JOIN users u ON u.id = p.created_by
             LEFT JOIN users a ON a.id = p.assigned_to
             LEFT JOIN sponsors sp ON sp.id = p.sponsor_id
+            LEFT JOIN entity_types et ON et.id = sp.entity_type_id
             WHERE p.id = ?");
     $stmt->execute([$id]);
     $project = $stmt->fetch();
@@ -170,7 +191,7 @@ function updateProject(PDO $db, int $id): void {
 
     // Fetch old state for logging
     $stmt = $db->prepare("SELECT p.title, p.company_id, p.project_type_id, p.status_id,
-            p.planned_publish_date, p.notes,
+            p.planned_publish_date, p.notes, p.archived_at,
             c.name AS company_name, t.name AS type_name, s.name AS status_name
             FROM projects p
             LEFT JOIN companies c ON c.id = p.company_id
@@ -244,6 +265,7 @@ function updateProject(PDO $db, int $id): void {
     }
 
     syncProjectSponsorHistory($db, $id);
+    restoreProjectIfNotCompleted($db, $id);
 
     getProject($db, $id);
 }
@@ -274,8 +296,121 @@ function deleteProject(PDO $db, int $id): void {
     respond(['message' => 'Deleted']);
 }
 
+function archiveProject(PDO $db, int $id): void {
+    $p = requireProjectAccess($db, $id);
+    if ($p['archived_at'] === null) {
+        $db->prepare("UPDATE projects SET archived_at = NOW() WHERE id = ?")->execute([$id]);
+        logActivity($db, [
+            'company_id' => $p['company_id'] ? (int)$p['company_id'] : null,
+            'entity_type' => 'project',
+            'entity_id' => $id,
+            'entity_name' => $p['title'],
+            'action' => 'archived',
+        ]);
+    }
+    getProject($db, $id);
+}
+
+function restoreProject(PDO $db, int $id): void {
+    $p = requireProjectAccess($db, $id);
+    if ($p['archived_at'] !== null) {
+        $db->prepare("UPDATE projects SET archived_at = NULL WHERE id = ?")->execute([$id]);
+        logActivity($db, [
+            'company_id' => $p['company_id'] ? (int)$p['company_id'] : null,
+            'entity_type' => 'project',
+            'entity_id' => $id,
+            'entity_name' => $p['title'],
+            'action' => 'restored',
+        ]);
+    }
+    getProject($db, $id);
+}
+
+function requireProjectAccess(PDO $db, int $id): array {
+    $stmt = $db->prepare("SELECT id, title, company_id, archived_at, status_id, project_type_id FROM projects WHERE id = ?");
+    $stmt->execute([$id]);
+    $p = $stmt->fetch();
+    if (!$p) error('Project not found', 404);
+    if (!isSuperAdmin() && $p['company_id'] && !userHasCompanyAccess($db, (int)$_SESSION['user_id'], (int)$p['company_id'])) {
+        error('You do not have access to this project');
+    }
+    return $p;
+}
+
 function getProjectParts(PDO $db, int $projectId): array {
     $stmt = $db->prepare("SELECT * FROM project_parts WHERE project_id = ? ORDER BY sort_order ASC");
     $stmt->execute([$projectId]);
     return $stmt->fetchAll();
+}
+
+/**
+ * Auto-finalize projects whose live date has passed.
+ * Mirrors the client's isProjectCompleted() date rule (excluding the
+ * status==published shortcut), then moves such projects to the final status
+ * of their project type (last active status in the type's pipeline, falling
+ * back to the last active status in the global order). Idempotent — only
+ * projects whose status differs are touched, and each move is logged.
+ */
+function finalizeCompletedProjects(PDO $db): void {
+    $finalByType = [];
+    $rows = $db->query("SELECT ts.type_id, ts.status_id
+                        FROM type_statuses ts
+                        JOIN statuses s ON s.id = ts.status_id AND s.is_active = 1
+                        ORDER BY ts.type_id ASC, ts.sort_order ASC, ts.status_id ASC")->fetchAll();
+    foreach ($rows as $r) {
+        $finalByType[(int)$r['type_id']] = (int)$r['status_id'];
+    }
+
+    $statusNames = [];
+    $nameRows = $db->query("SELECT id, name FROM statuses")->fetchAll();
+    foreach ($nameRows as $r) {
+        $statusNames[(int)$r['id']] = $r['name'];
+    }
+
+    $globalRows = $db->query("SELECT id FROM statuses WHERE is_active = 1 ORDER BY sort_order ASC, id ASC")->fetchAll();
+    $globalFinal = $globalRows ? (int)$globalRows[count($globalRows) - 1]['id'] : null;
+    if (!$globalFinal) return;
+
+    [$accessWhere, $accessParams] = getCompanyAccessFilter($db, (int)$_SESSION['user_id']);
+    $stmt = $db->prepare("SELECT p.id, p.company_id, p.title, p.project_type_id, p.status_id, p.planned_publish_date,
+                s.name AS status_name,
+                (SELECT COUNT(*) FROM project_parts pp WHERE pp.project_id = p.id) AS part_count,
+                (SELECT COUNT(*) FROM project_parts pp WHERE pp.project_id = p.id
+                    AND pp.planned_publish_date IS NOT NULL AND pp.planned_publish_date < CURDATE()) AS passed_parts
+                FROM projects p
+                LEFT JOIN statuses s ON s.id = p.status_id
+                WHERE $accessWhere
+                AND p.archived_at IS NULL");
+    $stmt->execute($accessParams);
+    $projects = $stmt->fetchAll();
+
+    $update = $db->prepare("UPDATE projects SET status_id = ? WHERE id = ?");
+    foreach ($projects as $p) {
+        $partCount = (int)$p['part_count'];
+        $completed = $partCount > 0
+            ? ((int)$p['passed_parts'] === $partCount)
+            : ($p['planned_publish_date'] !== null && $p['planned_publish_date'] < date('Y-m-d'));
+        if (!$completed) continue;
+
+        $typeId = (int)$p['project_type_id'];
+        $finalId = $finalByType[$typeId] ?? $globalFinal;
+        if (!$finalId || (int)$p['status_id'] === $finalId) continue;
+
+        $update->execute([$finalId, (int)$p['id']]);
+        logActivity($db, [
+            'company_id' => $p['company_id'] ? (int)$p['company_id'] : null,
+            'entity_type' => 'project',
+            'entity_id' => (int)$p['id'],
+            'entity_name' => $p['title'],
+            'action' => 'auto-finalized',
+            'changes' => [
+                'status_id' => [
+                    'old' => (int)$p['status_id'],
+                    'new' => $finalId,
+                    'old_label' => $p['status_name'] ?? null,
+                    'new_label' => $statusNames[$finalId] ?? null,
+                ],
+            ],
+        ]);
+    }
 }

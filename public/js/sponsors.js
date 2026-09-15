@@ -12,21 +12,60 @@ const SponsorsView = {
   _searchTimer: null,
   _initialized: false,
 
+  entityTypes() {
+    return (APP.entityTypes || []).filter(et => et.is_active == 1);
+  },
+
+  entityTypeById(id) {
+    return (APP.entityTypes || []).find(et => String(et.id) === String(id)) || null;
+  },
+
   typeName() {
-    return this.type === 1 ? t('contributor_singular') : t('sponsor_singular');
+    const et = this.entityTypeById(this.type);
+    return et ? et.name : 'Sponsor';
   },
 
   typeNamePlural() {
-    return this.type === 1 ? t('contributor_plural') : t('sponsor_plural');
+    const et = this.entityTypeById(this.type);
+    return et ? et.name_plural : 'Sponsors';
   },
 
   singularFor(type) {
-    return type == 1 ? t('contributor_singular') : t('sponsor_singular');
+    const et = this.entityTypeById(type);
+    return et ? et.name : 'Sponsor';
+  },
+
+  kindsForType(type) {
+    const et = this.entityTypeById(type);
+    return et && Array.isArray(et.track_kinds) ? et.track_kinds : [];
+  },
+
+  findKindById(kindId) {
+    for (const et of (APP.entityTypes || [])) {
+      if (!Array.isArray(et.track_kinds)) continue;
+      const k = et.track_kinds.find(k => String(k.id) === String(kindId));
+      if (k) return k;
+    }
+    return null;
+  },
+
+  catalogById(catalogId) {
+    return (APP.catalogs || []).find(c => String(c.id) === String(catalogId)) || null;
+  },
+
+  catalogOptionsHtml(catalogId, sponsorType, selectedId) {
+    const catalog = this.catalogById(catalogId);
+    if (!catalog) return '<option value="">—</option>';
+    const types = (catalog.options || []).filter(o => o.is_active == 1 &&
+      (!o.sponsor_types || !o.sponsor_types.length || o.sponsor_types.includes(parseInt(sponsorType))))
+      .map(o => `<option value="${o.id}"${String(o.id) === String(selectedId) ? ' selected' : ''}>${this.esc(o.name)}</option>`)
+      .join('');
+    return '<option value="">—</option>' + types;
   },
 
   async load() {
     try {
-      this.data = await API.getSponsors({ type: this.type, status: this.status, search: this.search });
+      this.data = await API.getSponsors({ entity_type_id: this.type, status: this.status, search: this.search });
       this.render();
     } catch (e) {
       const c = document.getElementById('sponsors-view');
@@ -35,7 +74,7 @@ const SponsorsView = {
   },
 
   switchType(type) {
-    this.type = type === 1 ? 1 : 0;
+    this.type = type;
     this.expandedId = null;
     this._tabs = {};
     sessionStorage.setItem('sponsor-type', String(this.type));
@@ -46,11 +85,13 @@ const SponsorsView = {
     const container = document.getElementById('sponsors-view');
     if (!container) return;
 
+    const types = this.entityTypes();
     const typeName = this.typeName();
     let html = '<div class="sponsors-toolbar">';
     html += '<div class="sponsor-type-tabs">';
-    html += `<button class="tab-btn${this.type === 0 ? ' active' : ''}" data-sponsor-type="0">${t('view_sponsors')}</button>`;
-    html += `<button class="tab-btn${this.type === 1 ? ' active' : ''}" data-sponsor-type="1">${t('contributor_plural')}</button>`;
+    for (const et of types) {
+      html += `<button class="tab-btn${this.type == et.id ? ' active' : ''}" data-sponsor-type="${et.id}">${this.esc(et.name_plural)}</button>`;
+    }
     html += '</div>';
     html += '<div class="sponsor-actions">';
     if (APP.canEdit) html += `<button class="btn btn-primary btn-sm" id="sponsor-add-btn">+ Add ${typeName}</button>`;
@@ -76,7 +117,10 @@ const SponsorsView = {
       return;
     }
 
-    const countHeader = this.type === 0 ? 'Orders' : 'Articles';
+    const et = this.entityTypeById(this.type);
+    const fees = et && et.fees ? et.fees : [];
+    const kinds = this.kindsForType(this.type);
+
     const sortClass = (col) => this.sortCol === col ? ` class="sort-${this.sortDir}"` : '';
     html += '<table class="data-table sponsor-table">';
     html += '<thead><tr>';
@@ -85,9 +129,11 @@ const SponsorsView = {
     html += `<th data-col="contact"${sortClass('contact')}>Contact</th>`;
     html += '<th>Emails</th>';
     html += `<th data-col="status"${sortClass('status')}>Status</th>`;
-    html += '<th>Article Price</th><th>Link Price</th>';
-    html += `<th data-col="count"${sortClass('count')}>${countHeader}</th>`;
+    for (const fee of fees) html += `<th data-col="fee-${fee.id}">${this.esc(fee.name)}</th>`;
+    for (const k of kinds) html += `<th data-col="rec-${k.id}"${sortClass('rec-' + k.id)}>${this.esc(k.name_plural)}</th>`;
     html += '</tr></thead><tbody>';
+
+    const colCount = 5 + fees.length + kinds.length;
 
     const rows = [...this.data];
     if (this.sortCol) {
@@ -99,9 +145,15 @@ const SponsorsView = {
         else if (this.sortCol === 'status') {
           const rank = (v) => v ? this.STATUSES.indexOf(v) : this.STATUSES.length;
           va = rank(a.status); vb = rank(b.status);
-        } else if (this.sortCol === 'count') {
-          va = this.type === 0 ? (a.order_count || 0) : (a.article_count || 0);
-          vb = this.type === 0 ? (b.order_count || 0) : (b.article_count || 0);
+        }
+        else if (this.sortCol && this.sortCol.indexOf('rec-') === 0) {
+          const kindId = parseInt(this.sortCol.slice(4));
+          va = (a.records || {})[kindId] || 0; vb = (b.records || {})[kindId] || 0;
+        }
+        else if (this.sortCol && this.sortCol.indexOf('fee-') === 0) {
+          const feeId = parseInt(this.sortCol.slice(4));
+          va = ((a.fees || {})[feeId] || '').toLowerCase();
+          vb = ((b.fees || {})[feeId] || '').toLowerCase();
         }
         if (va === vb) return 0;
         return va < vb ? -dir : dir;
@@ -113,7 +165,7 @@ const SponsorsView = {
       const expanded = this.expandedId === s.sponsor_id && !expandedSet.has(s.sponsor_id);
       if (expanded) expandedSet.add(s.sponsor_id);
       const statusSlug = (s.status || 'Pending').toLowerCase().replace(/\s+/g, '-');
-      const count = this.type === 0 ? (s.order_count || 0) : (s.article_count || 0);
+      const statusColor = APP.sponsorStatusColor(statusSlug);
       const companyName = s.name || s.contact_name || '-';
       const multiHint = (parseInt(s.contact_count, 10) || 1) > 1 ? ` <span class="sponsor-contact-count">(${s.contact_count} contacts)</span>` : '';
       html += `<tr class="sponsor-main-row" data-sponsor-id="${s.sponsor_id}">`;
@@ -121,13 +173,17 @@ const SponsorsView = {
       html += `<td class="sponsor-name-cell"><strong>${this.esc(companyName)}</strong>${multiHint}</td>`;
       html += `<td>${this.esc(s.contact_name || '-')}</td>`;
       html += `<td class="sponsor-emails">${this.esc(s.emails || '')}</td>`;
-      html += `<td><span class="sponsor-status status-${statusSlug}">${this.esc(s.status || 'Pending')}</span></td>`;
-      html += `<td>${this.esc(s.article_price || '-')}</td>`;
-      html += `<td>${this.esc(s.link_price || '-')}</td>`;
-      html += `<td>${count}</td>`;
+      html += `<td><span class="sponsor-status${statusColor ? ' status-pill' : ' status-' + statusSlug}"${statusColor ? ` style="--pill-color:${statusColor};--pill-text:${APP.contrastText(statusColor)}"` : ''}>${this.esc(s.status || 'Pending')}</span></td>`;
+      for (const fee of fees) {
+        const val = (s.fees || {})[fee.id];
+        html += `<td>${this.esc(val || '-')}</td>`;
+      }
+      for (const k of kinds) {
+        html += `<td>${(s.records || {})[k.id] || 0}</td>`;
+      }
       html += '</tr>';
       if (expanded) {
-        html += `<tr class="sponsor-detail-row" data-sponsor-id="${s.sponsor_id}"><td colspan="8"><div class="sponsor-detail-body"><div class="sponsor-loading">Loading...</div></div></td></tr>`;
+        html += `<tr class="sponsor-detail-row" data-sponsor-id="${s.sponsor_id}"><td colspan="${colCount}"><div class="sponsor-detail-body"><div class="sponsor-loading">Loading...</div></div></td></tr>`;
       }
     }
 
@@ -150,13 +206,152 @@ const SponsorsView = {
     }
   },
 
+  feesMap(s) {
+    const map = {};
+    if (Array.isArray(s.fees)) {
+      for (const f of s.fees) map[f.fee_type_id] = f.value || '';
+    } else if (s.fees && typeof s.fees === 'object') {
+      for (const k in s.fees) map[k] = s.fees[k] || '';
+    }
+    return map;
+  },
+
+  feeFieldsHtmlForType(entityTypeId, valueMap, isNew) {
+    const et = this.entityTypeById(entityTypeId);
+    if (!et || et.category !== 'fee') return '';
+    return (et.fees || []).map(f => {
+      let v = valueMap && f.id in valueMap ? (valueMap[f.id] || '') : '';
+      if (v === '' && isNew && f.default_value) v = f.default_value;
+      return `<div class="form-group">
+        <label>${this.esc(f.name)}</label>
+        <input type="text" class="sponsor-fee-input" data-fee-id="${f.id}" value="${this.esc(v)}">
+      </div>`;
+    }).join('');
+  },
+
+  extractCurrentFees(root) {
+    const map = {};
+    root.querySelectorAll('.sponsor-fee-input').forEach(inp => {
+      map[inp.dataset.feeId] = inp.value;
+    });
+    return map;
+  },
+
+  fieldInputHtml(kind, field, value, isLinked, sponsorType, isNew) {
+    const key = field.field_key;
+    const ro = isLinked && field.sync_from ? ' readonly' : '';
+    const roTitle = isLinked && field.sync_from ? ` title="Synced from the linked ${t('project_singular')}"` : '';
+    const esc = this.esc.bind(this);
+    switch (field.field_type) {
+      case 'date':
+        const val = value || (isNew && !ro ? todayStr() : '');
+        return `<input type="date" class="kind-field" data-field-key="${key}" value="${esc(val)}"${ro}${roTitle}>`;
+      case 'textarea':
+        return `<textarea rows="2" class="kind-field" data-field-key="${key}"${ro}${roTitle}>${esc(value || '')}</textarea>`;
+      case 'select': {
+        let opts = [];
+        if (Array.isArray(field.options)) opts = field.options.filter(Boolean).map(o => ({ v: o, l: o }));
+        else if (typeof field.options === 'string') {
+          const s = field.options.trim();
+          if (s.startsWith('[')) {
+            try { opts = (JSON.parse(s) || []).filter(Boolean).map(o => ({ v: o, l: o })); } catch (e) { opts = []; }
+          } else {
+            opts = s.split(/\r?\n/).map(o => o.trim()).filter(Boolean).map(o => ({ v: o, l: o }));
+          }
+        }
+        return `<select class="kind-field" data-field-key="${key}">
+          <option value="">—</option>
+          ${opts.map(o => `<option value="${esc(o.v)}"${String(o.v) === String(value == null ? '' : value) ? ' selected' : ''}>${esc(o.l)}</option>`).join('')}
+        </select>${ro ? '' : ''}`;
+      }
+      case 'catalog': {
+        const catalogId = field.catalog_id || '';
+        return `<select class="kind-field catalog-select" data-field-key="${key}" data-catalog-id="${catalogId}">
+          ${this.catalogOptionsHtml(catalogId, sponsorType, value)}
+        </select>`;
+      }
+      case 'number':
+        return `<input type="number" step="any" class="kind-field" data-field-key="${key}" value="${esc(value || '')}"${ro}${roTitle}>`;
+      case 'url':
+        return `<input type="url" class="kind-field" data-field-key="${key}" value="${esc(value || '')}"${ro}${roTitle}>`;
+      default:
+        return `<input type="text" class="kind-field" data-field-key="${key}" value="${esc(value == null ? '' : value)}"${ro}${roTitle}>`;
+    }
+  },
+
+  kindRowHtml(kind, rec, sponsorType) {
+    rec = rec || {};
+    const data = rec.data || {};
+    const isLinked = !!rec.project_id;
+    const fields = kind.fields || [];
+    const colCount = fields.length + (kind.link_to_project == 1 ? 1 : 0) + 1;
+    let html = `<tr class="kind-row"${rec.id ? ` data-record-id="${rec.id}"` : ''}${rec.project_id ? ` data-project-id="${rec.project_id}"` : ''}>`;
+    for (const f of fields) {
+      html += `<td>${this.fieldInputHtml(kind, f, data[f.field_key], isLinked, sponsorType, !rec.id)}</td>`;
+    }
+    if (kind.link_to_project == 1) {
+      html += `<td class="src-col">${isLinked
+        ? `<span class="sponsor-linked-badge" title="Linked from a ${t('project_singular')} — auto fields sync from it">&#8635; ${this.esc(rec.project_title || t('project_singular'))}</span>`
+        : '—'}</td>`;
+    }
+    html += `<td><button type="button" class="row-remove" data-remove-kind="record" data-kind-id="${kind.id}" title="Remove row">&times;</button></td>`;
+    html += '</tr>';
+    return { html, colCount };
+  },
+
+  kindSectionHtml(kind, records, sponsorType) {
+    const rows = (records && records[kind.id]) || [];
+    const fields = kind.fields || [];
+    const rowCount = fields.length + (kind.link_to_project == 1 ? 1 : 0) + 1;
+
+    let header = '<thead><tr>';
+    for (const f of fields) {
+      header += `<th>${this.esc(f.label)}${f.sync_from ? ` <span class="hint-sync" title="Auto-filled from the linked ${t('project_singular')}">auto</span>` : ''}</th>`;
+    }
+    if (kind.link_to_project == 1) header += '<th class="src-col">' + t('project_singular') + '</th>';
+    header += '<th style="width:24px"></th></tr></thead>';
+
+    let bodyRows = '';
+    for (const rec of rows) {
+      const { html } = this.kindRowHtml(kind, rec, sponsorType);
+      bodyRows += html;
+    }
+    if (!bodyRows) {
+      bodyRows = `<tr class="kind-row"><td colspan="${rowCount}" class="no-rows">No ${kind.name_plural.toLowerCase()} yet.</td></tr>`;
+    }
+
+    return `
+      <div class="sponsor-section sponsor-kind-section" data-kind-id="${kind.id}">
+        <div class="sponsor-section-head">
+          <h4>${this.esc(kind.name_plural)}</h4>
+          <button type="button" class="btn btn-ghost btn-sm kind-add" data-kind-id="${kind.id}">+ Add ${kind.name_singular}</button>
+        </div>
+        <table class="inner-data-table kind-table">
+          ${header}
+          <tbody class="kind-rows">
+            ${bodyRows}
+          </tbody>
+        </table>
+        <button type="button" class="btn btn-ghost btn-sm kind-add" data-kind-id="${kind.id}">+ Add ${kind.name_singular}</button>
+        <input type="hidden" class="deleted-ids" data-kind="record" data-kind-id="${kind.id}">
+      </div>`;
+  },
+
   editFormHtml(s, tabbed) {
     const isNew = !s.id;
+    const entityTypeId = s.entity_type_id != null ? parseInt(s.entity_type_id) : this.type;
     const contactRows = (s.contacts && s.contacts.length ? s.contacts : [null]).map(c => this.contactRowHtml(c)).join('');
-
-    const orderRows = (s.orders || []).map(o => this.orderRowHtml(o)).join('');
     const noteRows = (s.notes || []).map(n => this.noteRowHtml(n)).join('');
-    const articleRows = (s.articles || []).map(a => this.articleRowHtml(a)).join('');
+
+    const kindBlocks = this.kindsForType(entityTypeId).map(k =>
+      this.kindSectionHtml(k, s.kind_records, entityTypeId)
+    ).join('');
+
+    const typeOptions = this.entityTypes().map(et =>
+      `<option value="${et.id}"${parseInt(entityTypeId) === parseInt(et.id) ? ' selected' : ''}>${this.esc(et.name)}</option>`
+    ).join('');
+
+    const feeValueMap = this.feesMap(s);
 
     const fieldsHtml = `
         <div class="sponsor-fields-grid">
@@ -165,19 +360,13 @@ const SponsorsView = {
             <input name="sponsor-name" value="${this.esc(s.name || '')}" placeholder="Optional — blank means the contact is the company">
           </div>
           <div class="form-group">
-            <label>Type</label>
+            <label>${t('entity_type_singular')}</label>
             <select name="sponsor-type" class="sponsor-type-select">
-              <option value="0"${s.type != 1 ? ' selected' : ''}>${t('sponsor_singular')}</option>
-              <option value="1"${s.type == 1 ? ' selected' : ''}>${t('contributor_singular')}</option>
+              ${typeOptions}
             </select>
           </div>
-          <div class="form-group sponsor-price-fields">
-            <label>Article Price</label>
-            <input name="sponsor-article-price" value="${this.esc(s.article_price || '')}">
-          </div>
-          <div class="form-group sponsor-price-fields">
-            <label>Link Price</label>
-            <input name="sponsor-link-price" value="${this.esc(s.link_price || '')}">
+          <div class="sponsor-fee-fields">
+            ${this.feeFieldsHtmlForType(entityTypeId, feeValueMap, !s.id)}
           </div>
           <div class="form-group sponsor-blacklist-field">
             <label class="sponsor-checkbox">
@@ -189,7 +378,10 @@ const SponsorsView = {
 
     const contactsHtml = `
         <div class="sponsor-section sponsor-contacts-section">
-          <h4>Contacts <span class="section-required">*</span></h4>
+          <div class="sponsor-section-head">
+            <h4>Contacts <span class="section-required">*</span></h4>
+            <button type="button" class="btn btn-ghost btn-sm contact-add">+ Add Contact</button>
+          </div>
           <div class="contact-rows">
             ${contactRows}
           </div>
@@ -197,44 +389,17 @@ const SponsorsView = {
           <input type="hidden" class="deleted-ids" data-kind="contacts">
         </div>`;
 
-    const orderHtml = `
-        <div class="sponsor-section sponsor-order-section">
-          <h4>Order History</h4>
-          <table class="inner-data-table">
-            <thead><tr>
-              <th>Order Date</th><th>Reference</th><th>Destination URL</th><th>Article URL</th><th>Details</th><th style="width:24px"></th>
-            </tr></thead>
-            <tbody class="order-rows">
-              ${orderRows || `<tr class="order-row"><td colspan="6" class="no-rows">No orders yet.</td></tr>`}
-            </tbody>
-          </table>
-          <button type="button" class="btn btn-ghost btn-sm order-add">+ Add Order</button>
-          <input type="hidden" class="deleted-ids" data-kind="orders">
-        </div>`;
-
     const noteHtml = `
         <div class="sponsor-section sponsor-note-section">
-          <h4>Notes Log</h4>
+          <div class="sponsor-section-head">
+            <h4>Notes Log</h4>
+            <button type="button" class="btn btn-ghost btn-sm note-add">+ Add Note</button>
+          </div>
           <div class="sponsor-note-rows note-rows">
             ${noteRows || '<div class="no-rows">No notes yet.</div>'}
           </div>
           <button type="button" class="btn btn-ghost btn-sm note-add">+ Add Note</button>
           <input type="hidden" class="deleted-ids" data-kind="notes">
-        </div>`;
-
-    const articleHtml = `
-        <div class="sponsor-section sponsor-article-section">
-          <h4>Articles Tracking</h4>
-          <table class="inner-data-table">
-            <thead><tr>
-              <th>Received</th><th>Live Date</th><th>Title</th><th>URL</th><th style="width:24px"></th>
-            </tr></thead>
-            <tbody class="article-rows">
-              ${articleRows || `<tr class="article-row"><td colspan="5" class="no-rows">No articles yet.</td></tr>`}
-            </tbody>
-          </table>
-          <button type="button" class="btn btn-ghost btn-sm article-add">+ Add Article</button>
-          <input type="hidden" class="deleted-ids" data-kind="articles">
         </div>`;
 
     const actionsHtml = `
@@ -249,9 +414,8 @@ const SponsorsView = {
       <div class="sponsor-edit-form" data-sponsor-id="${s.id || ''}">
         ${fieldsHtml}
         ${contactsHtml}
-        ${orderHtml}
+        ${kindBlocks}
         ${noteHtml}
-        ${articleHtml}
         ${actionsHtml}
       </div>`;
     }
@@ -259,20 +423,25 @@ const SponsorsView = {
     const activeTab = this._tabs[s.id] || 'details';
     const tabBtn = (name, label, cls) =>
       `<button type="button" class="tab-btn${cls || ''}${activeTab === name ? ' active' : ''}" data-sp-tab="${name}">${label}</button>`;
-    const pane = (name, inner, extraCls) =>
-      `<div class="tab-content sponsor-pane${extraCls || ''}${activeTab === name ? ' active' : ''}" data-sp-pane="${name}">${inner}</div>`;
+    const pane = (name, inner, extraCls, extraAttrs = '') =>
+      `<div class="tab-content sponsor-pane${extraCls || ''}${activeTab === name ? ' active' : ''}" data-sp-pane="${name}"${extraAttrs}>${inner}</div>`;
+
+    const kindTabs = this.kindsForType(entityTypeId).map(k =>
+      tabBtn('kind-' + k.id, this.esc(k.name_plural), ' sponsor-kind-tab')
+    ).join('');
+    const kindPanes = this.kindsForType(entityTypeId).map(k =>
+      pane('kind-' + k.id, this.kindSectionHtml(k, s.kind_records, entityTypeId), ' sponsor-kind-block sponsor-kind-pane', ` data-kind-id="${k.id}"`)
+    ).join('');
 
     return `
       <div class="sponsor-edit-form" data-sponsor-id="${s.id || ''}">
         <div class="tabs sponsor-tabs" role="tablist">
           ${tabBtn('details', 'Details')}
-          ${tabBtn('orders', 'Order History', ' sponsor-order-tab')}
-          ${tabBtn('articles', 'Articles', ' sponsor-article-tab')}
+          ${kindTabs}
           ${tabBtn('notes', 'Notes')}
         </div>
         ${pane('details', fieldsHtml + contactsHtml)}
-        ${pane('orders', orderHtml, ' sponsor-order-pane')}
-        ${pane('articles', articleHtml, ' sponsor-article-pane')}
+        ${kindPanes}
         ${pane('notes', noteHtml)}
         ${actionsHtml}
       </div>`;
@@ -292,65 +461,60 @@ const SponsorsView = {
     </div>`;
   },
 
-  orderRowHtml(o) {
-    o = o || {};
-    const linked = !!o.project_id;
-    const linkedBadge = linked ? '<span class="sponsor-linked-badge" title="Created from a project — reference and notes sync from it">&#8635; Project</span>' : '';
-    return `<tr class="order-row"${o.id ? ` data-order-id="${o.id}"` : ''}>
-      <td><input name="order-date" type="date" value="${this.esc(o.order_date || '')}"></td>
-      <td><input name="order-reference" value="${this.esc(o.order_reference || '')}"${linked ? ' readonly' : ''}>${linkedBadge}</td>
-      <td><input name="order-destination" value="${this.esc(o.order_destination || '')}"></td>
-      <td><input name="order-article-url" value="${this.esc(o.order_article_url || '')}"></td>
-      <td><textarea name="order-content" rows="2"${linked ? ' readonly' : ''}>${this.esc(o.order_content || '')}</textarea></td>
-      <td><button type="button" class="row-remove" data-remove-kind="order">&times;</button></td>
-    </tr>`;
-  },
-
   noteRowHtml(n) {
     n = n || {};
+    const date = n.note_date || (n.id ? '' : todayStr());
     return `<div class="note-row"${n.id ? ` data-note-id="${n.id}"` : ''}>
-      <input name="note-date" type="date" class="note-date" value="${this.esc(n.note_date || '')}">
+      <input name="note-date" type="date" class="note-date" value="${this.esc(date)}">
       <input name="note-content" class="note-content" value="${this.esc(n.note_content || '')}">
       <button type="button" class="row-remove" data-remove-kind="note">&times;</button>
     </div>`;
   },
 
-  articleRowHtml(a) {
-    a = a || {};
-    const linked = !!a.project_id;
-    const linkedBadge = linked ? '<span class="sponsor-linked-badge" title="Created from a project — title and live date sync from it">&#8635; Project</span>' : '';
-    return `<tr class="article-row"${a.id ? ` data-article-id="${a.id}"` : ''}>
-      <td><input name="article-received" type="date" value="${this.esc(a.date_received || '')}"></td>
-      <td><input name="article-live" type="date" value="${this.esc(a.date_live || '')}"${linked ? ' readonly' : ''}></td>
-      <td><input name="article-title" value="${this.esc(a.article_title || '')}"${linked ? ' readonly' : ''}>${linkedBadge}</td>
-      <td><input name="article-url" value="${this.esc(a.article_url || '')}"></td>
-      <td><button type="button" class="row-remove" data-remove-kind="article">&times;</button></td>
-    </tr>`;
+  currentSponsorType(root) {
+    const select = root.querySelector('.sponsor-type-select');
+    return select && select.value ? parseInt(select.value) : this.type;
+  },
+
+  refreshCatalogOptions(root) {
+    const sponsorType = this.currentSponsorType(root);
+    root.querySelectorAll('.catalog-select').forEach(sel => {
+      const catalogId = parseInt(sel.dataset.catalogId);
+      const prev = sel.value;
+      sel.innerHTML = this.catalogOptionsHtml(catalogId, sponsorType, prev);
+    });
   },
 
   applyTypeVisibility(root) {
     const select = root.querySelector('.sponsor-type-select');
     if (!select) return;
-    const isContributor = select.value === '1';
-    root.querySelectorAll('.sponsor-price-fields').forEach(el => { el.style.display = isContributor ? 'none' : ''; });
+    const id = select.value ? parseInt(select.value) : this.type;
+    const et = this.entityTypeById(id);
+    const wantsFeeFields = !!(et && et.category === 'fee');
+    const validKinds = this.kindsForType(id);
+    const validSet = new Set(validKinds.map(k => String(k.id)));
 
-    const tabbed = root.querySelector('.sponsor-tabs');
-    if (tabbed) {
-      root.querySelectorAll('.sponsor-order-tab').forEach(el => { el.style.display = isContributor ? 'none' : ''; });
-      root.querySelectorAll('.sponsor-order-pane').forEach(el => { el.style.display = isContributor ? 'none' : ''; });
-      root.querySelectorAll('.sponsor-article-tab').forEach(el => { el.style.display = isContributor ? '' : 'none'; });
-      root.querySelectorAll('.sponsor-article-pane').forEach(el => { el.style.display = isContributor ? '' : 'none'; });
-      const activeBtn = root.querySelector('.sponsor-tabs .tab-btn.active');
-      if (activeBtn && activeBtn.style.display === 'none') {
-        this.switchTab(root, 'details');
-      }
-      return;
+    const feeWrap = root.querySelector('.sponsor-fee-fields');
+    if (feeWrap) {
+      const form = root.closest('.sponsor-edit-form');
+      const isNew = !(form && form.dataset.sponsorId);
+      feeWrap.innerHTML = wantsFeeFields ? this.feeFieldsHtmlForType(id, this.extractCurrentFees(root), isNew) : '';
     }
 
-    const orderSection = root.querySelector('.sponsor-order-section');
-    const articleSection = root.querySelector('.sponsor-article-section');
-    if (orderSection) orderSection.style.display = isContributor ? 'none' : '';
-    if (articleSection) articleSection.style.display = isContributor ? '' : 'none';
+    root.querySelectorAll('.sponsor-kind-block, .sponsor-kind-section').forEach(block => {
+      block.style.display = validSet.has(String(block.dataset.kindId)) ? '' : 'none';
+    });
+    root.querySelectorAll('.sponsor-kind-tab').forEach(btn => {
+      btn.style.display = validSet.has(String(btn.dataset.spTab.slice(5))) ? '' : 'none';
+    });
+
+    const activeBtn = root.querySelector('.sponsor-tabs .tab-btn.active');
+    if (activeBtn && activeBtn.style.display === 'none') {
+      const firstVisible = [...root.querySelectorAll('.sponsor-tabs .tab-btn')].find(b => b.style.display !== 'none');
+      this.switchTab(root, firstVisible ? firstVisible.dataset.spTab : 'details');
+    }
+
+    this.refreshCatalogOptions(root);
   },
 
   switchTab(root, name) {
@@ -370,18 +534,19 @@ const SponsorsView = {
     const payload = {
       name: val('input[name="sponsor-name"]').trim() || null,
       blacklisted: !!root.querySelector('input[name="sponsor-blacklisted"]')?.checked,
-      type: parseInt(val('select[name="sponsor-type"]')) === 1 ? 1 : 0,
-      article_price: val('input[name="sponsor-article-price"]') || null,
-      link_price: val('input[name="sponsor-link-price"]') || null,
+      entity_type_id: parseInt(val('select[name="sponsor-type"]')) || null,
       contacts: [],
       delete_contacts: [],
       notes: [],
       delete_notes: [],
-      orders: [],
-      delete_orders: [],
-      articles: [],
-      delete_articles: [],
+      kind_records: [],
+      delete_kind_records: [],
+      fees: [],
     };
+
+    root.querySelectorAll('.sponsor-fee-input').forEach(input => {
+      payload.fees.push({ fee_type_id: parseInt(input.dataset.feeId), value: input.value.trim() });
+    });
 
     root.querySelectorAll('.contact-row').forEach(row => {
       const name = row.querySelector('input[name="contact-name"]').value.trim();
@@ -404,42 +569,39 @@ const SponsorsView = {
       payload.notes.push(item);
     });
 
-    root.querySelectorAll('.order-row').forEach(row => {
-      const get = (n) => row.querySelector(`input[name="${n}"], textarea[name="${n}"]`)?.value || '';
-      const item = {
-        order_date: get('order-date') || null,
-        order_reference: get('order-reference') || null,
-        order_destination: get('order-destination') || null,
-        order_article_url: get('order-article-url') || null,
-        order_content: get('order-content') || null,
-      };
-      if (!item.order_date && !item.order_reference && !item.order_destination && !item.order_article_url && !item.order_content) return;
-      if (row.dataset.orderId) item.id = parseInt(row.dataset.orderId);
-      payload.orders.push(item);
+    root.querySelectorAll('.sponsor-kind-block, .sponsor-kind-section').forEach(block => {
+      const kindId = parseInt(block.dataset.kindId);
+      if (block.style.display === 'none') return;
+
+      block.querySelectorAll('.kind-row').forEach(row => {
+        if (row.classList.contains('no-rows')) return;
+        const item = { track_kind_id: kindId, data: {} };
+        row.querySelectorAll('[data-field-key]').forEach(inp => {
+          const v = inp.value;
+          item.data[inp.dataset.fieldKey] = v !== '' ? v : null;
+        });
+        if (row.dataset.recordId) item.id = parseInt(row.dataset.recordId);
+        if (row.dataset.projectId) item.project_id = parseInt(row.dataset.projectId);
+
+        const hasValue = Object.values(item.data).some(x => x !== null && x !== '');
+        if (!hasValue && !item.id && !item.project_id) return;
+        payload.kind_records.push(item);
+      });
     });
 
-    root.querySelectorAll('.article-row').forEach(row => {
-      const get = (n) => row.querySelector(`input[name="${n}"]`)?.value || '';
-      const title = get('article-title');
-      if (!title && !get('article-received') && !get('article-live') && !get('article-url')) return;
-      const item = {
-        date_received: get('article-received') || null,
-        date_live: get('article-live') || null,
-        article_title: title || null,
-        article_url: get('article-url') || null,
-      };
-      if (row.dataset.articleId) item.id = parseInt(row.dataset.articleId);
-      payload.articles.push(item);
-    });
-
-    root.querySelectorAll('.deleted-ids').forEach(hidden => {
-      const kind = hidden.dataset.kind;
+    // Delete IDs are collected from every block, hidden or not
+    root.querySelectorAll('.deleted-ids[data-kind="record"]').forEach(hidden => {
       const ids = hidden.value.split(',').map(s => s.trim()).filter(Boolean).map(Number);
-      if (kind === 'contacts') payload.delete_contacts = ids;
-      else if (kind === 'notes') payload.delete_notes = ids;
-      else if (kind === 'orders') payload.delete_orders = ids;
-      else if (kind === 'articles') payload.delete_articles = ids;
+      payload.delete_kind_records.push(...ids);
     });
+    root.querySelectorAll('.deleted-ids').forEach(hidden => {
+      if (hidden.dataset.kind === 'record') return;
+      const ids = hidden.value.split(',').map(s => s.trim()).filter(Boolean).map(Number);
+      if (hidden.dataset.kind === 'contacts') payload.delete_contacts = ids;
+      else if (hidden.dataset.kind === 'notes') payload.delete_notes = ids;
+    });
+
+    payload.delete_kind_records = [...new Set(payload.delete_kind_records)];
 
     return payload;
   },
@@ -455,10 +617,10 @@ const SponsorsView = {
     try {
       if (id) {
         await API.updateSponsor(id, payload);
-        APP.toast(this.singularFor(payload.type) + ' updated', 'success');
+        APP.toast(this.singularFor(payload.entity_type_id) + ' updated', 'success');
       } else {
         await API.createSponsor(payload);
-        APP.toast(this.singularFor(payload.type) + ' created', 'success');
+        APP.toast(this.singularFor(payload.entity_type_id) + ' created', 'success');
         this.closeModal();
       }
       await this.load();
@@ -470,10 +632,10 @@ const SponsorsView = {
   async deleteSponsor(id) {
     const s = this.data.find(x => x.sponsor_id == id);
     const name = s ? (s.name || s.contact_name) : this.typeName().toLowerCase();
-    if (!await APP.confirm('Delete "' + name + '"? This will remove all of its contacts, emails, notes, orders and articles.', { okText: 'Delete', okClass: 'btn-danger' })) return;
+    if (!await APP.confirm('Delete "' + name + '"? This will remove all of its contacts, emails, notes, fees and kind records.', { okText: 'Delete', okClass: 'btn-danger' })) return;
     try {
       await API.deleteSponsor(id);
-      APP.toast(this.singularFor(s ? s.type : this.type) + ' deleted', 'success');
+      APP.toast(this.singularFor(s ? s.entity_type_id : this.type) + ' deleted', 'success');
       this.expandedId = null;
       delete this._tabs[id];
       await this.load();
@@ -486,7 +648,7 @@ const SponsorsView = {
     const title = document.getElementById('sponsor-modal-title');
     const body = document.getElementById('sponsor-form-body');
     title.textContent = 'Add ' + this.typeName();
-    body.innerHTML = this.editFormHtml({ type: this.type });
+    body.innerHTML = this.editFormHtml({ entity_type_id: this.type });
     this.applyTypeVisibility(body);
     document.getElementById('sponsor-modal').style.display = '';
   },
@@ -500,13 +662,13 @@ const SponsorsView = {
     let row, idAttr;
     if (kind === 'contact') { row = btn.closest('.contact-row'); idAttr = 'contactId'; }
     else if (kind === 'note') { row = btn.closest('.note-row'); idAttr = 'noteId'; }
-    else if (kind === 'order') { row = btn.closest('.order-row'); idAttr = 'orderId'; }
-    else if (kind === 'article') { row = btn.closest('.article-row'); idAttr = 'articleId'; }
+    else if (kind === 'record') { row = btn.closest('.kind-row'); idAttr = 'recordId'; }
     if (!row) return;
 
     const form = row.closest('.sponsor-edit-form');
     if (form && row.dataset[idAttr]) {
-      const hidden = form.querySelector(`.deleted-ids[data-kind="${kind === 'contact' ? 'contacts' : kind + 's'}"]`);
+      const block = row.closest('[data-kind-id]');
+      const hidden = block ? block.querySelector('.deleted-ids[data-kind="record"]') : null;
       if (hidden) {
         const ids = hidden.value ? hidden.value.split(',').filter(Boolean) : [];
         ids.push(row.dataset[idAttr]);
@@ -515,31 +677,45 @@ const SponsorsView = {
     }
     row.remove();
     const container = row.parentElement;
-    if (container && !container.querySelector(kind === 'contact' ? '.contact-row' : (kind === 'note' ? '.note-row' : `.${kind}-row`))) {
+    if (container && !container.querySelector(kind === 'contact' ? '.contact-row' : (kind === 'note' ? '.note-row' : '.kind-row'))) {
       if (kind === 'contact') {
         container.insertAdjacentHTML('beforeend', this.contactRowHtml(null));
+      } else if (kind === 'note') {
+        container.insertAdjacentHTML('beforeend', '<div class="no-rows">No notes yet.</div>');
       } else {
-        const placeholder = kind === 'note'
-          ? '<div class="no-rows">No notes yet.</div>'
-          : `<tr class="${kind}-row"><td colspan="${kind === 'article' ? 5 : 6}" class="no-rows">No ${kind}s yet.</td></tr>`;
-        container.insertAdjacentHTML('beforeend', placeholder);
+        const block = container.closest('.sponsor-kind-section');
+        const fields = block ? ((this.findKindById(parseInt(block.dataset.kindId)) || {}).fields || []) : [];
+        const colCount = fields.length + 1 + 1;
+        container.insertAdjacentHTML('beforeend', `<tr class="kind-row"><td colspan="${colCount}" class="no-rows">No items yet.</td></tr>`);
       }
     }
   },
 
   addRow(kind, root) {
-    const html = kind === 'note'
-      ? this.noteRowHtml(null)
-      : kind === 'order' ? this.orderRowHtml(null)
-      : kind === 'article' ? this.articleRowHtml(null)
-      : this.contactRowHtml(null);
-    const tbody = root.querySelector(kind === 'note' ? '.note-rows' : kind === 'contact' ? '.contact-rows' : `.${kind}-rows`);
+    const html = kind === 'note' ? this.noteRowHtml(null) : this.contactRowHtml(null);
+    const tbody = root.querySelector(kind === 'note' ? '.note-rows' : '.contact-rows');
     if (!tbody) return;
     const placeholder = tbody.querySelector('.no-rows');
     if (placeholder) placeholder.remove();
-    tbody.insertAdjacentHTML('beforeend', html);
-    const inputs = tbody.lastElementChild.querySelectorAll('input, select, textarea');
-    if (inputs.length) inputs[0].focus();
+    const atTop = kind === 'note';
+    tbody.insertAdjacentHTML(atTop ? 'afterbegin' : 'beforeend', html);
+    const inputs = (atTop ? tbody.firstElementChild : tbody.lastElementChild).querySelectorAll('input, select, textarea');
+    if (inputs.length) { inputs[0].focus(); inputs[0].scrollIntoView({ block: 'nearest' }); }
+  },
+
+  addKindRow(kindId, root) {
+    const kind = this.findKindById(kindId);
+    if (!kind) return;
+    const block = root.querySelector(`.sponsor-kind-block[data-kind-id="${kindId}"], .sponsor-kind-section[data-kind-id="${kindId}"]`);
+    if (!block) return;
+    const tbody = block.querySelector('.kind-rows');
+    if (!tbody) return;
+    const placeholder = tbody.querySelector('.no-rows');
+    if (placeholder) placeholder.remove();
+    const { html } = this.kindRowHtml(kind, null, this.currentSponsorType(root));
+    tbody.insertAdjacentHTML('afterbegin', html);
+    const inputs = tbody.firstElementChild.querySelectorAll('input, select, textarea');
+    if (inputs.length) { inputs[0].focus(); inputs[0].scrollIntoView({ block: 'nearest' }); }
   },
 
   initEvents() {
@@ -599,14 +775,11 @@ const SponsorsView = {
       const removeBtn = e.target.closest('.row-remove');
       if (removeBtn) { this.removeRow(removeBtn); return; }
 
-      const orderAdd = e.target.closest('.order-add');
-      if (orderAdd) { this.addRow('order', orderAdd.closest('.sponsor-edit-form')); return; }
+      const kindAdd = e.target.closest('.kind-add');
+      if (kindAdd) { this.addKindRow(parseInt(kindAdd.dataset.kindId), kindAdd.closest('.sponsor-edit-form')); return; }
 
       const noteAdd = e.target.closest('.note-add');
       if (noteAdd) { this.addRow('note', noteAdd.closest('.sponsor-edit-form')); return; }
-
-      const articleAdd = e.target.closest('.article-add');
-      if (articleAdd) { this.addRow('article', articleAdd.closest('.sponsor-edit-form')); return; }
 
       const contactAdd = e.target.closest('.contact-add');
       if (contactAdd) { this.addRow('contact', contactAdd.closest('.sponsor-edit-form')); return; }
@@ -647,6 +820,24 @@ const SponsorsView = {
       document.getElementById('sponsor-modal-save').addEventListener('click', () => {
         this.saveForm(document.getElementById('sponsor-form-body'));
       });
+      document.getElementById('sponsor-form-body').addEventListener('click', (e) => {
+        const saveBtn = e.target.closest('.sponsor-save-btn');
+        if (saveBtn) { this.saveForm(saveBtn.closest('.sponsor-edit-form')); return; }
+        const deleteBtn = e.target.closest('.sponsor-delete-btn');
+        if (deleteBtn) {
+          const id = deleteBtn.closest('.sponsor-edit-form').dataset.sponsorId;
+          if (id) this.deleteSponsor(id);
+          return;
+        }
+        const removeBtn = e.target.closest('.row-remove');
+        if (removeBtn) { this.removeRow(removeBtn); return; }
+        const kindAdd = e.target.closest('.kind-add');
+        if (kindAdd) { this.addKindRow(parseInt(kindAdd.dataset.kindId), kindAdd.closest('.sponsor-edit-form')); return; }
+        const noteAdd = e.target.closest('.note-add');
+        if (noteAdd) { this.addRow('note', noteAdd.closest('.sponsor-edit-form')); return; }
+        const contactAdd = e.target.closest('.contact-add');
+        if (contactAdd) { this.addRow('contact', contactAdd.closest('.sponsor-edit-form')); return; }
+      });
       document.getElementById('sponsor-form-body').addEventListener('change', (e) => {
         const typeSelect = e.target.closest('.sponsor-type-select');
         if (typeSelect) this.applyTypeVisibility(typeSelect.closest('.sponsor-edit-form'));
@@ -658,6 +849,6 @@ const SponsorsView = {
     if (!str && str !== 0) return '';
     const d = document.createElement('div');
     d.textContent = str;
-    return d.innerHTML;
+    return d.innerHTML.replace(/"/g, '&quot;');
   },
 };

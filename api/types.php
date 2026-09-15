@@ -23,8 +23,8 @@ switch ($method) {
         if (!empty($data['is_default'])) {
             $db->exec("UPDATE project_types SET is_default = 0");
         }
-        $stmt = $db->prepare("INSERT INTO project_types (name, slug, sort_order, is_default) VALUES (?, ?, ?, ?)");
-        $stmt->execute([$data['name'], $slug, $data['sort_order'] ?? 0, $data['is_default'] ?? 0]);
+        $stmt = $db->prepare("INSERT INTO project_types (name, slug, sort_order, is_default, color) VALUES (?, ?, ?, ?, ?)");
+        $stmt->execute([$data['name'], $slug, $data['sort_order'] ?? 0, $data['is_default'] ?? 0, $data['color'] ?? null]);
         $stmt = $db->prepare("SELECT * FROM project_types WHERE id = ?");
         $stmt->execute([$db->lastInsertId()]);
         respond($stmt->fetch());
@@ -34,7 +34,7 @@ switch ($method) {
         requireSuperAdmin();
         $data = getJSON();
         $fields = []; $params = [];
-        foreach (['name', 'slug', 'sort_order', 'is_default', 'is_active'] as $f) {
+        foreach (['name', 'slug', 'color', 'sort_order', 'is_default', 'is_active'] as $f) {
             if (array_key_exists($f, $data)) { $fields[] = "$f = ?"; $params[] = $data[$f]; }
         }
         if (empty($fields)) error('No fields');
