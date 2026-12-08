@@ -359,9 +359,9 @@ function sendEmail(string $to, string $subject, string $htmlBody): bool {
     $fromName = !empty($MAIL_FROM_NAME) ? $MAIL_FROM_NAME : '';
 
     if ($host && $host !== '') {
-        require_once __DIR__ . '/../public/inc/PHPMailer/src/Exception.php';
-        require_once __DIR__ . '/../public/inc/PHPMailer/src/PHPMailer.php';
-        require_once __DIR__ . '/../public/inc/PHPMailer/src/SMTP.php';
+        require_once __DIR__ . '/../public/inc/PHPMailer/Exception.php';
+        require_once __DIR__ . '/../public/inc/PHPMailer/PHPMailer.php';
+        require_once __DIR__ . '/../public/inc/PHPMailer/SMTP.php';
         try {
             $mail = new \PHPMailer\PHPMailer\PHPMailer(true);
             $mail->isSMTP();
